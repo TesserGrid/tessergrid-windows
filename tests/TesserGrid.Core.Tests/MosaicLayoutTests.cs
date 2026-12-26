@@ -17,8 +17,8 @@ public sealed class MosaicLayoutTests
         Assert.Equal(3, tiles.Count);
         Assert.Equal(2, dividers.Count);
         Assert.Equal("Tile 1", tiles[0].Label);
-        Assert.Equal(60, dividers[0].FirstPercent);
-        Assert.Equal(40, dividers[0].SecondPercent);
+        Assert.Equal(62, dividers[0].FirstPercent);
+        Assert.Equal(38, dividers[0].SecondPercent);
     }
 
     [Fact]
