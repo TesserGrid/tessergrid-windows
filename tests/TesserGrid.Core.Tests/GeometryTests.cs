@@ -51,15 +51,15 @@ public sealed class GeometryTests
         var container = new GridRect(0, 0, 1000, 1000);
 
         // Single cell center
-        var single = ZoneHitTester.HitTestTarget(new GridPoint(200, 200), layout, container, dividerThreshold: 24);
+        var single = ZoneHitTester.HitTestTarget(new GridPoint(200, 200), layout, container, dividerSpanThreshold: 24);
         Assert.Equal(SnapTarget.FromRegular(CellSpan.Single(0, 0)), single);
 
         // Near vertical divider (x = 500, y = 200) -> spans top row across both columns
-        var horizSpan = ZoneHitTester.HitTestTarget(new GridPoint(496, 200), layout, container, dividerThreshold: 24);
+        var horizSpan = ZoneHitTester.HitTestTarget(new GridPoint(496, 200), layout, container, dividerSpanThreshold: 24);
         Assert.Equal(SnapTarget.FromRegular(new CellSpan(0, 0, 0, 1)), horizSpan);
 
         // Near center corner (500, 500) -> spans all 4 cells
-        var cornerSpan = ZoneHitTester.HitTestTarget(new GridPoint(502, 498), layout, container, dividerThreshold: 24);
+        var cornerSpan = ZoneHitTester.HitTestTarget(new GridPoint(502, 498), layout, container, dividerSpanThreshold: 24);
         Assert.Equal(SnapTarget.FromRegular(new CellSpan(0, 1, 0, 1)), cornerSpan);
     }
 
@@ -69,7 +69,7 @@ public sealed class GeometryTests
         var layout = GridLayout.Uniform("2x2", 2, 2, outerMargin: 0, cellGap: 0);
         var container = new GridRect(0, 0, 1000, 1000);
 
-        var target = ZoneHitTester.HitTestTarget(new GridPoint(499, 499), layout, container, dividerThreshold: 0);
+        var target = ZoneHitTester.HitTestTarget(new GridPoint(499, 499), layout, container, dividerSpanThreshold: 0);
         Assert.Equal(SnapTarget.FromRegular(CellSpan.Single(0, 0)), target);
     }
 

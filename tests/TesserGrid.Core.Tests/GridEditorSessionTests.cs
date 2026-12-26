@@ -55,7 +55,7 @@ public sealed class GridEditorSessionTests
         session.DragDivider(TrackAxis.Column, 0, 480, PrimaryDisplay.WorkArea);
         session.EndDividerDrag();
 
-        Assert.Equal(1, session.UndoStack.Count);
+        Assert.Single(session.UndoStack);
         Assert.True(session.CanUndo);
 
         Assert.True(session.Undo());

@@ -11,7 +11,7 @@ internal sealed class DisplayManager
         var list = new List<DisplayInfo>();
         var index = 0;
 
-        Win32Interop.MonitorEnumProc callback = (hMonitor, _, _, _) =>
+        Win32Interop.MonitorEnumProc callback = (IntPtr hMonitor, IntPtr _, ref Win32Interop.RECT _, IntPtr _) =>
         {
             var info = new Win32Interop.MONITORINFOEXW
             {

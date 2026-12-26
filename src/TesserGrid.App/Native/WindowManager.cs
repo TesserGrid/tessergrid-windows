@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
 using TesserGrid.Core.Geometry;
 using TesserGrid.Core.Runtime;
@@ -142,7 +143,7 @@ internal sealed class WindowManager
 
         // Second pass for per-monitor DPI transitions (moving across monitors with different scale factors)
         var after = GetVisualWindowFrame(hwnd);
-        if (after.HasValue && !after.Value.FramesAlign(desired, tolerance: 3))
+        if (after.HasValue && !GridRect.FramesAlign(after.Value, desired, tolerance: 3))
         {
             var (padL2, padT2, padR2, padB2) = GetInvisibleBorderOffsets(hwnd);
             Win32Interop.SetWindowPos(

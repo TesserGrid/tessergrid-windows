@@ -55,7 +55,7 @@ public sealed class MosaicLayoutTests
         Assert.Equal(regTiles.Count, mosTiles.Count);
         foreach (var rt in regTiles)
         {
-            Assert.Contains(mosTiles, mt => mt.Rect.FramesAlign(rt.Rect, tolerance: 2));
+            Assert.Contains(mosTiles, mt => GridRect.FramesAlign(mt.Rect, rt.Rect, tolerance: 2));
         }
     }
 
