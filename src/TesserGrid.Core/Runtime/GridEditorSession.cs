@@ -528,6 +528,7 @@ public sealed class GridEditorSession
 
     public bool SetWindowGap(double gap, bool continuous = false)
     {
+        if (!double.IsFinite(gap)) return false;
         var clamped = Math.Clamp(gap, 0, 48);
         if (continuous)
         {
@@ -541,6 +542,7 @@ public sealed class GridEditorSession
 
     public bool SetOuterMargin(double margin, bool continuous = false)
     {
+        if (!double.IsFinite(margin)) return false;
         var clamped = Math.Clamp(margin, 0, 48);
         if (continuous)
         {

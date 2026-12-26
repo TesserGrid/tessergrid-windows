@@ -134,7 +134,7 @@ public abstract record SplitNode
 
     public SplitNode Sanitize(int depth = 0, double minRatio = 0.10)
     {
-        var clampedMin = Math.Clamp(minRatio, 0.05, 0.45);
+        var clampedMin = double.IsFinite(minRatio) ? Math.Clamp(minRatio, 0.05, 0.45) : 0.10;
         if (this is Leaf l) return l;
         var s = (Split)this;
         if (depth >= MaxDepth)
@@ -157,7 +157,7 @@ public abstract record SplitNode
         if (this is Leaf l)
         {
             if (!string.Equals(l.Id, leafId, StringComparison.OrdinalIgnoreCase)) return l;
-            var safeRatio = Math.Clamp(ratio, 0.10, 0.90);
+            var safeRatio = double.IsFinite(ratio) ? Math.Clamp(ratio, 0.10, 0.90) : 0.5;
             return CreateSplit(axis, safeRatio, l, CreateLeaf());
         }
         var s = (Split)this;
@@ -189,16 +189,16 @@ public abstract record SplitNode
         double minRatio = 0.10,
         double? snapStep = null)
     {
-        if (this is Leaf) return this;
+        if (this is Leaf || double.IsNaN(proposedRatio)) return this;
         var s = (Split)this;
         if (string.Equals(s.Id, splitId, StringComparison.OrdinalIgnoreCase))
         {
             var candidate = proposedRatio;
-            if (snapStep.HasValue && snapStep.Value > 0)
+            if (double.IsFinite(candidate) && snapStep.HasValue && double.IsFinite(snapStep.Value) && snapStep.Value > 0)
             {
                 candidate = Math.Round(candidate / snapStep.Value) * snapStep.Value;
             }
-            var clampedMin = Math.Clamp(minRatio, 0.05, 0.45);
+            var clampedMin = double.IsFinite(minRatio) ? Math.Clamp(minRatio, 0.05, 0.45) : 0.10;
             var clamped = Math.Clamp(candidate, clampedMin, 1.0 - clampedMin);
             return s with { Ratio = clamped };
         }

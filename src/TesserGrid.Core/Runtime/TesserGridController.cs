@@ -530,8 +530,8 @@ public sealed class TesserGridController
     public bool AddTrackToActiveLayout(TrackAxis axis) => MutateActiveLayout(l => l.AddTrack(axis));
     public bool RemoveTrackFromActiveLayout(TrackAxis axis) => MutateActiveLayout(l => l.RemoveTrack(axis));
     public bool EqualizeActiveLayout() => MutateActiveLayout(l => l.Equalize());
-    public bool SetActiveWindowGap(double gap) => MutateActiveLayout(l => l with { CellGap = Math.Clamp(gap, 0, 48) });
-    public bool SetActiveOuterMargin(double margin) => MutateActiveLayout(l => l with { OuterMargin = Math.Clamp(margin, 0, 48) });
+    public bool SetActiveWindowGap(double gap) => double.IsFinite(gap) && MutateActiveLayout(l => l with { CellGap = Math.Clamp(gap, 0, 48) });
+    public bool SetActiveOuterMargin(double margin) => double.IsFinite(margin) && MutateActiveLayout(l => l with { OuterMargin = Math.Clamp(margin, 0, 48) });
 
     // Interactive Drag-to-Snap
     public bool BeginMoveDrag(ManagedWindowInfo window)

@@ -142,6 +142,7 @@ public static class LinkedResizeCalculator
         var b = currentFrame.Standardized();
         var halfGap = baseLayout.CellGap / 2.0;
         var (_, dividers) = FrameCalculator.MosaicGeometry(baseLayout, container);
+        var targetLeaves = new HashSet<string>(target.LeafIds, StringComparer.OrdinalIgnoreCase);
 
         var layout = baseLayout;
         var movedIds = new List<string>();
@@ -154,6 +155,11 @@ public static class LinkedResizeCalculator
             foreach (var div in dividers)
             {
                 if (div.Axis != axis) continue;
+                if (baseLayout.MosaicRoot is not null && targetLeaves.Count > 0)
+                {
+                    var leavesUnderSplit = baseLayout.MosaicRoot.LeafIdsUnderSplit(div.Id);
+                    if (!leavesUnderSplit.Overlaps(targetLeaves)) continue;
+                }
                 var dist = Math.Abs(div.Position - oldEdgeCoord);
                 if (dist <= matchTolerance && dist < bestDist)
                 {

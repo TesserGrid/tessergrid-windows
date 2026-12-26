@@ -260,14 +260,14 @@ public sealed record GridLayout
         double proposedValue,
         double? snapStep = null)
     {
-        if (IsMosaic) return null;
+        if (IsMosaic || double.IsNaN(proposedValue)) return null;
         var current = DividersForAxis(axis).ToList();
         if (index < 0 || index >= current.Count) return null;
 
         var lower = (index == 0 ? 0.0 : current[index - 1]) + MinTrackFraction;
         var upper = (index == current.Count - 1 ? 1.0 : current[index + 1]) - MinTrackFraction;
         var candidate = proposedValue;
-        if (snapStep.HasValue && snapStep.Value > 0)
+        if (double.IsFinite(candidate) && snapStep.HasValue && double.IsFinite(snapStep.Value) && snapStep.Value > 0)
         {
             candidate = Math.Round(candidate / snapStep.Value) * snapStep.Value;
         }

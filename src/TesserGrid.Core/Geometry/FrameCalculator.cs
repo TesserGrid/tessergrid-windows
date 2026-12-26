@@ -62,6 +62,9 @@ public static class FrameCalculator
         GridLayout layout,
         GridRect container)
     {
+        if (double.IsNaN(coordinate)) return 0.5;
+        if (double.IsPositiveInfinity(coordinate)) return 1.0;
+        if (double.IsNegativeInfinity(coordinate)) return 0.0;
         var usable = UsableBounds(layout, container);
         if (axis == TrackAxis.Column)
         {
@@ -72,6 +75,9 @@ public static class FrameCalculator
 
     public static double NormalizedMosaicRatio(double coordinate, ResolvedMosaicDivider divider)
     {
+        if (double.IsNaN(coordinate)) return 0.5;
+        if (double.IsPositiveInfinity(coordinate)) return 1.0;
+        if (double.IsNegativeInfinity(coordinate)) return 0.0;
         if (divider.Axis == TrackAxis.Column)
         {
             return divider.Bounds.Width > 0

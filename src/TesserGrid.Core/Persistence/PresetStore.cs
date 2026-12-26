@@ -304,8 +304,8 @@ public static class PresetSerializer
             var layouts = DecodeLayoutArray(layoutsEl)
                 ?? throw new PresetStoreException(PresetStoreErrorCode.InvalidFormat, "Invalid layouts array.");
 
-            var schemaVersion = root.TryGetProperty("schemaVersion", out var sv) && sv.ValueKind == JsonValueKind.Number
-                ? sv.GetInt32()
+            var schemaVersion = root.TryGetProperty("schemaVersion", out var sv) && sv.ValueKind == JsonValueKind.Number && sv.TryGetInt32(out var parsedSchema)
+                ? parsedSchema
                 : 1;
             var defaultLayoutId = root.TryGetProperty("defaultLayoutID", out var defEl) && defEl.ValueKind == JsonValueKind.String
                 ? defEl.GetString()
@@ -473,8 +473,9 @@ public static class PresetSerializer
         var minTrack = el.TryGetProperty("minTrackFraction", out var mt) && mt.ValueKind == JsonValueKind.Number ? mt.GetDouble() : GridLayout.DefaultMinTrackFraction;
 
         SplitNode? mosaicRoot = null;
-        if (el.TryGetProperty("mosaicRoot", out var mr) && mr.ValueKind == JsonValueKind.Object)
+        if (el.TryGetProperty("mosaicRoot", out var mr) && mr.ValueKind != JsonValueKind.Null)
         {
+            if (mr.ValueKind != JsonValueKind.Object) return null;
             try
             {
                 mosaicRoot = SplitNodeJsonConverter.DecodeElement(mr);
@@ -587,7 +588,7 @@ public static class PresetSerializer
             SweepModifier = el.TryGetProperty("sweepModifier", out var sm) && sm.ValueKind == JsonValueKind.String
                 ? ModifierLabels.ParseSweepModifier(sm.GetString())
                 : SweepModifier.Automatic,
-            DividerSpanThreshold = el.TryGetProperty("dividerSpanThreshold", out var th) && th.ValueKind == JsonValueKind.Number
+            DividerSpanThreshold = el.TryGetProperty("dividerSpanThreshold", out var th) && th.ValueKind == JsonValueKind.Number && double.IsFinite(th.GetDouble())
                 ? Math.Max(0, th.GetDouble())
                 : 24,
             EnableDividerAutoSpan = BoolProp("enableDividerAutoSpan", true),

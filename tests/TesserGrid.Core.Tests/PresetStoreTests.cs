@@ -186,4 +186,173 @@ public sealed class PresetStoreTests
             Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public void ParseWorkspaceStateJson_DecodesCrossPlatformLinuxMacOSAndUpgradesSchemaV1()
+    {
+        // Verbatim Linux/macOS v1 state JSON: no schemaVersion, excludedBundleIdentifiers, super/option/ctrl modifiers, missing isDefault
+        const string crossPlatformJson = """
+        {
+          "layouts": [
+            {
+              "id": "L-STARTER",
+              "name": "Focus + Stack",
+              "columnDividers": [],
+              "rowDividers": [],
+              "outerMargin": 8,
+              "cellGap": 8,
+              "minTrackFraction": 0.12,
+              "mosaicRoot": {
+                "split": {
+                  "id": "S1",
+                  "axis": "column",
+                  "ratio": 0.62,
+                  "first": { "leaf": { "id": "A" } },
+                  "second": { "leaf": { "id": "B" } }
+                }
+              }
+            },
+            {
+              "id": "L-CUSTOM",
+              "name": "Linux Ultrawide",
+              "columnDividers": [0.25, 0.75],
+              "rowDividers": [],
+              "outerMargin": 6,
+              "cellGap": 10,
+              "minTrackFraction": 0.08,
+              "mosaicRoot": null
+            }
+          ],
+          "displayAssignments": {
+            "DP-1": "L-CUSTOM",
+            "DP-ORPHAN": "DELETED-LAYOUT"
+          },
+          "defaultLayoutID": "L-STARTER",
+          "settings": {
+            "dragTrigger": "command",
+            "sweepModifier": "option",
+            "excludedBundleIdentifiers": ["  com.apple.finder  ", "gnome-calculator"],
+            "shortcuts": {
+              "moveLeft": {
+                "key": "Left",
+                "modifiers": { "ctrl": true, "option": true }
+              },
+              "toggleGridEditor": {
+                "key": "g",
+                "modifiers": { "super": true, "shift": true }
+              }
+            }
+          }
+        }
+        """;
+
+        var state = PresetSerializer.ParseWorkspaceStateJson(crossPlatformJson);
+
+        // Upgraded to SchemaVersion 2
+        Assert.Equal(WorkspaceState.CurrentSchemaVersion, state.SchemaVersion);
+        Assert.Equal(2, state.Layouts.Count);
+        Assert.True(state.Layouts[0].IsDefault);  // Migrated via StarterPresetNames
+        Assert.False(state.Layouts[1].IsDefault); // Custom name stays false
+
+        // Orphaned display assignment stripped
+        Assert.True(state.DisplayAssignments.ContainsKey("DP-1"));
+        Assert.False(state.DisplayAssignments.ContainsKey("DP-ORPHAN"));
+
+        // Cross-platform modifiers and excluded apps mapped cleanly
+        Assert.Equal(DragTriggerModifier.Win, state.Settings.DragTrigger);
+        Assert.Equal(SweepModifier.Alt, state.Settings.SweepModifier);
+        Assert.Equal(["com.apple.finder", "gnome-calculator"], state.Settings.ExcludedAppIdentifiers);
+
+        Assert.True(state.Settings.Shortcuts[ShortcutAction.MoveLeft].Modifiers.Control);
+        Assert.True(state.Settings.Shortcuts[ShortcutAction.MoveLeft].Modifiers.Alt);
+        Assert.True(state.Settings.Shortcuts[ShortcutAction.ToggleGridEditor].Modifiers.Win);
+        Assert.True(state.Settings.Shortcuts[ShortcutAction.ToggleGridEditor].Modifiers.Shift);
+    }
+
+    [Fact]
+    public void ImportLayoutsJson_AcceptsRawArrayAndRejectsEmptyInvalidAndOversizedFiles()
+    {
+        // Raw JSON array of layouts (supported legacy export shape)
+        const string rawArrayJson = """
+        [
+          {
+            "id": "RAW-1",
+            "name": "1 × 2 Halves",
+            "columnDividers": [0.5],
+            "rowDividers": []
+          }
+        ]
+        """;
+        var imported = PresetSerializer.ImportLayoutsJson(rawArrayJson);
+        Assert.Single(imported);
+        Assert.True(imported[0].IsDefault);
+
+        // EmptyImport error code
+        var emptyBundle = Assert.Throws<PresetStoreException>(() => PresetSerializer.ImportLayoutsJson("""{"layouts":[]}"""));
+        Assert.Equal(PresetStoreErrorCode.EmptyImport, emptyBundle.Code);
+
+        var emptyArray = Assert.Throws<PresetStoreException>(() => PresetSerializer.ImportLayoutsJson("[]"));
+        Assert.Equal(PresetStoreErrorCode.EmptyImport, emptyArray.Code);
+
+        // InvalidFormat error code: malformed JSON, missing layouts, missing id/name, corrupt mosaicRoot
+        Assert.Equal(PresetStoreErrorCode.InvalidFormat, Assert.Throws<PresetStoreException>(() => PresetSerializer.ImportLayoutsJson("{bad json")).Code);
+        Assert.Equal(PresetStoreErrorCode.InvalidFormat, Assert.Throws<PresetStoreException>(() => PresetSerializer.ImportLayoutsJson("""{"formatVersion":1}""")).Code);
+        Assert.Equal(PresetStoreErrorCode.InvalidFormat, Assert.Throws<PresetStoreException>(() => PresetSerializer.ImportLayoutsJson("""{"layouts":[{"name":"No ID"}]}""")).Code);
+        Assert.Equal(PresetStoreErrorCode.InvalidFormat, Assert.Throws<PresetStoreException>(() => PresetSerializer.ImportLayoutsJson("""{"layouts":[{"id":"1","name":"Bad","mosaicRoot":"corrupt"}]}""")).Code);
+        Assert.Equal(PresetStoreErrorCode.InvalidFormat, Assert.Throws<PresetStoreException>(() => PresetSerializer.ImportLayoutsJson("""{"layouts":[{"id":"1","name":"BadAxis","mosaicRoot":{"split":{"id":"s","axis":"diagonal","ratio":0.5,"first":{"leaf":{"id":"a"}},"second":{"leaf":{"id":"b"}}}}}]}""")).Code);
+        Assert.Equal(PresetStoreErrorCode.InvalidFormat, Assert.Throws<PresetStoreException>(() => PresetSerializer.ParseWorkspaceStateJson("""{"schemaVersion":2}""")).Code);
+
+        // FileTooLarge (>2MB) error code for both serializer and FilePresetStore
+        var oversized = new string(' ', WorkspaceState.MaxStateFileBytes + 16);
+        Assert.Equal(PresetStoreErrorCode.FileTooLarge, Assert.Throws<PresetStoreException>(() => PresetSerializer.ImportLayoutsJson(oversized)).Code);
+        Assert.Equal(PresetStoreErrorCode.FileTooLarge, Assert.Throws<PresetStoreException>(() => PresetSerializer.ParseWorkspaceStateJson(oversized)).Code);
+
+        var dir = Path.Combine(Path.GetTempPath(), $"tessergrid-size-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "huge.json");
+            File.WriteAllText(path, oversized);
+            var store = new FilePresetStore(path);
+            var ex = Assert.Throws<PresetStoreException>(() => store.Load());
+            Assert.Equal(PresetStoreErrorCode.FileTooLarge, ex.Code);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void DeleteLayout_RebindsDisplaysClearsWorkspacesAndRefusesLastRemainingLayout()
+    {
+        var l1 = GridLayout.Uniform("L1", 2, 2, id: "ID-1", isDefault: true);
+        var l2 = GridLayout.Uniform("L2", 1, 2, id: "ID-2", isDefault: false);
+        var l3 = GridLayout.Uniform("L3", 1, 3, id: "ID-3", isDefault: false);
+
+        var state = WorkspaceState.Create(
+            layouts: [l1, l2, l3],
+            displayAssignments: new Dictionary<string, string> { ["D1"] = l1.Id, ["D2"] = l3.Id },
+            workspaceAssignments: new Dictionary<string, string> { ["D1::ws1"] = l1.Id, ["D2::ws2"] = l3.Id },
+            defaultLayoutId: l1.Id);
+
+        // Deleting default layout l1 rebinds default & D1 to l2, clears D1::ws1, keeps D2 & D2::ws2 intact
+        var afterDeleteDefault = state.DeleteLayout(l1.Id);
+        Assert.NotNull(afterDeleteDefault);
+        Assert.Equal(2, afterDeleteDefault!.Layouts.Count);
+        Assert.Equal(l2.Id, afterDeleteDefault.DefaultLayoutId);
+        Assert.Equal(l2.Id, afterDeleteDefault.DisplayAssignments["D1"]);
+        Assert.Equal(l3.Id, afterDeleteDefault.DisplayAssignments["D2"]);
+        Assert.False(afterDeleteDefault.HasWorkspaceAssignment("D1", "ws1"));
+        Assert.True(afterDeleteDefault.HasWorkspaceAssignment("D2", "ws2"));
+
+        // Unknown ID returns null
+        Assert.Null(afterDeleteDefault.DeleteLayout("NON-EXISTENT"));
+
+        // Delete down to 1 layout, then refuse deleting the last remaining layout
+        var oneLeft = afterDeleteDefault.DeleteLayout(l3.Id);
+        Assert.NotNull(oneLeft);
+        Assert.Single(oneLeft!.Layouts);
+        Assert.Null(oneLeft.DeleteLayout(l2.Id));
+    }
 }
