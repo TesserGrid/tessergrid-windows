@@ -87,25 +87,29 @@ jobs:
         id: notes
         shell: pwsh
         run: |
+          $tag = "${{ steps.version.outputs.tag }}"
           $ver = "${{ steps.version.outputs.version }}"
           $notesFile = "release-notes.md"
-          $content = Get-Content CHANGELOG.md -Raw
-          $pattern = "(?ms)^## \[$([regex]::Escape($ver))\].*?(?=^## \[|\z)"
+          $content = (Get-Content CHANGELOG.md -Raw) -replace "`r`n", "`n"
+          $pattern = "(?ms)^## \[$([regex]::Escape($ver))\][^\n]*\n(.*?)(?=^## \[|\z)"
           $match = [regex]::Match($content, $pattern)
-          if ($match.Success) {
-            $match.Value.Trim() | Set-Content -Path $notesFile -Encoding utf8NoBOM
+          if ($match.Success -and -not [string]::IsNullOrWhiteSpace($match.Groups[1].Value)) {
+            $body = $match.Groups[1].Value.Trim()
           } else {
-            @"
-          ## TesserGrid for Windows ${{ steps.version.outputs.tag }}
-
-          Portable self-contained builds for Windows 10 & Windows 11 (`win-x64` and `win-arm64`).
-
-          ### Included Downloads
-          - **TesserGrid-${{ steps.version.outputs.tag }}-win-x64.zip** — Intel / AMD 64-bit Windows 10 & 11
-          - **TesserGrid-${{ steps.version.outputs.tag }}-win-arm64.zip** — ARM64 Windows 11
-          - **SHA256SUMS.txt** — SHA-256 verification checksums
-          "@ | Set-Content -Path $notesFile -Encoding utf8NoBOM
+            $body = "See [CHANGELOG.md](https://github.com/TesserGrid/tessergrid-windows/blob/main/CHANGELOG.md) for details."
           }
+
+          $notes = @(
+            "## What's New in TesserGrid for Windows $tag",
+            "",
+            $body,
+            "",
+            "### Downloads",
+            "- ``TesserGrid-$tag-win-x64.zip`` — Intel / AMD 64-bit Windows 10 & 11 (self-contained portable)",
+            "- ``TesserGrid-$tag-win-arm64.zip`` — ARM64 Windows 11 (self-contained portable)",
+            "- ``SHA256SUMS.txt`` — SHA-256 verification checksums"
+          ) -join "`n"
+          [System.IO.File]::WriteAllText($notesFile, $notes + "`n", (New-Object System.Text.UTF8Encoding($false)))
 
       - name: Create or update GitHub Release
         shell: pwsh
