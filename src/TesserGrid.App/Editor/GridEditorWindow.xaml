@@ -1,0 +1,299 @@
+<Window x:Class="TesserGrid.App.Editor.GridEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="#B00E1118"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        PreviewKeyDown="OnWindowPreviewKeyDown">
+    <Grid x:Name="RootGrid">
+        <!-- Interactive grid & divider canvas -->
+        <Canvas x:Name="EditorCanvas"
+                Background="Transparent"
+                MouseMove="OnCanvasMouseMove"
+                MouseLeftButtonUp="OnCanvasMouseUp"
+                SizeChanged="OnCanvasSizeChanged" />
+
+        <!-- Floating 2-row Glass HUD Toolbar -->
+        <Border x:Name="HudContainer"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Bottom"
+                Margin="20,20,20,24"
+                Padding="14,10"
+                CornerRadius="14"
+                Background="#EE161923"
+                BorderBrush="#44FFFFFF"
+                BorderThickness="1">
+            <StackPanel Orientation="Vertical">
+                <!-- Row 1: Preset, Name, New/Duplicate/Delete/Reset, Undo/Redo, Monitor, Workspace, Flip -->
+                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,8">
+                    <ComboBox x:Name="PresetCombo"
+                              Width="185"
+                              Height="28"
+                              Margin="0,0,8,0"
+                              VerticalContentAlignment="Center"
+                              SelectionChanged="OnPresetComboChanged" />
+
+                    <TextBox x:Name="LayoutNameBox"
+                             Width="160"
+                             Height="28"
+                             Margin="0,0,8,0"
+                             Padding="8,4"
+                             Background="#FF232735"
+                             Foreground="#FFF4F6FA"
+                             CaretBrush="#FFF4F6FA"
+                             BorderBrush="#55FFFFFF"
+                             VerticalContentAlignment="Center"
+                             TextChanged="OnLayoutNameChanged"
+                             LostFocus="OnLayoutNameLostFocus" />
+
+                    <Button x:Name="NewPresetButton"
+                            Content="+ New ▾"
+                            Height="28"
+                            Margin="0,0,6,0"
+                            Background="#FF272C3C"
+                            Foreground="#FFF4F6FA"
+                            BorderBrush="#44FFFFFF"
+                            Style="{StaticResource ModernButtonStyle}"
+                            Click="OnNewPresetClick" />
+
+                    <Button x:Name="DuplicateButton"
+                            Content="Duplicate"
+                            Height="28"
+                            Margin="0,0,6,0"
+                            Background="#FF272C3C"
+                            Foreground="#FFF4F6FA"
+                            BorderBrush="#44FFFFFF"
+                            Style="{StaticResource ModernButtonStyle}"
+                            Click="OnDuplicateClick" />
+
+                    <Button x:Name="DeleteButton"
+                            Content="Delete"
+                            Height="28"
+                            Margin="0,0,6,0"
+                            Background="#FF3B1F24"
+                            Foreground="#FFFCA5A5"
+                            BorderBrush="#66EF4444"
+                            Style="{StaticResource ModernButtonStyle}"
+                            Click="OnDeleteClick" />
+
+                    <Button x:Name="ResetAllButton"
+                            Content="Reset All"
+                            Height="28"
+                            Margin="0,0,10,0"
+                            Background="#FF272C3C"
+                            Foreground="#FFFCA5A5"
+                            BorderBrush="#44EF4444"
+                            Style="{StaticResource ModernButtonStyle}"
+                            Click="OnResetAllClick" />
+
+                    <Button x:Name="UndoButton"
+                            Content="↶ Undo"
+                            Height="28"
+                            Margin="0,0,4,0"
+                            Background="#FF272C3C"
+                            Foreground="#FFF4F6FA"
+                            BorderBrush="#44FFFFFF"
+                            Style="{StaticResource ModernButtonStyle}"
+                            Click="OnUndoClick" />
+
+                    <Button x:Name="RedoButton"
+                            Content="↷ Redo"
+                            Height="28"
+                            Margin="0,0,10,0"
+                            Background="#FF272C3C"
+                            Foreground="#FFF4F6FA"
+                            BorderBrush="#44FFFFFF"
+                            Style="{StaticResource ModernButtonStyle}"
+                            Click="OnRedoClick" />
+
+                    <ComboBox x:Name="MonitorCombo"
+                              Width="150"
+                              Height="28"
+                              Margin="0,0,8,0"
+                              Visibility="Collapsed"
+                              VerticalContentAlignment="Center"
+                              SelectionChanged="OnMonitorComboChanged" />
+
+                    <Border x:Name="WorkspaceBadge"
+                            Visibility="Collapsed"
+                            Background="#2AFFFFFF"
+                            CornerRadius="6"
+                            Padding="8,4"
+                            Margin="0,0,8,0"
+                            VerticalAlignment="Center">
+                        <TextBlock x:Name="WorkspaceBadgeText"
+                                   Foreground="#FFE2E8F0"
+                                   FontSize="12"
+                                   FontWeight="SemiBold" />
+                    </Border>
+
+                    <Button x:Name="FlipHudButton"
+                            Content="↑ Top"
+                            Height="28"
+                            Background="#FF272C3C"
+                            Foreground="#FFE2E8F0"
+                            BorderBrush="#44FFFFFF"
+                            Style="{StaticResource ModernButtonStyle}"
+                            Click="OnFlipHudClick" />
+                </WrapPanel>
+
+                <!-- Row 2: Track Controls / Mosaic Controls, Gap & Margin sliders, Cancel & Save -->
+                <DockPanel LastChildFill="False">
+                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                        <!-- Regular track controls -->
+                        <StackPanel x:Name="RegularControlsPanel" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Cols" Foreground="#FFB8C1D4" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" />
+                            <Button Content="−" Width="26" Height="26" Padding="0" Background="#FF272C3C" Foreground="White" BorderBrush="#44FFFFFF" Style="{StaticResource ModernButtonStyle}" Click="OnRemoveColClick" />
+                            <TextBlock x:Name="ColCountText" Text="4" Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0" FontSize="13" />
+                            <Button Content="+" Width="26" Height="26" Padding="0" Background="#FF272C3C" Foreground="White" BorderBrush="#44FFFFFF" Style="{StaticResource ModernButtonStyle}" Click="OnAddColClick" />
+
+                            <TextBlock Text="Rows" Foreground="#FFB8C1D4" VerticalAlignment="Center" Margin="14,0,6,0" FontSize="12" />
+                            <Button Content="−" Width="26" Height="26" Padding="0" Background="#FF272C3C" Foreground="White" BorderBrush="#44FFFFFF" Style="{StaticResource ModernButtonStyle}" Click="OnRemoveRowClick" />
+                            <TextBlock x:Name="RowCountText" Text="2" Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0" FontSize="13" />
+                            <Button Content="+" Width="26" Height="26" Padding="0" Background="#FF272C3C" Foreground="White" BorderBrush="#44FFFFFF" Style="{StaticResource ModernButtonStyle}" Click="OnAddRowClick" />
+
+                            <Button Content="Make Dynamic"
+                                    Height="26"
+                                    Margin="12,0,6,0"
+                                    Padding="10,2"
+                                    Background="#FF272C3C"
+                                    Foreground="#FF93C5FD"
+                                    BorderBrush="#553B82F6"
+                                    Style="{StaticResource ModernButtonStyle}"
+                                    Click="OnConvertMosaicClick" />
+                        </StackPanel>
+
+                        <!-- Mosaic indicator -->
+                        <StackPanel x:Name="MosaicControlsPanel" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                            <Border Background="#333B82F6" CornerRadius="6" Padding="8,4" Margin="0,0,8,0">
+                                <TextBlock x:Name="MosaicTileCountText" Text="Dynamic Mosaic" Foreground="#FF93C5FD" FontSize="12" FontWeight="SemiBold" />
+                            </Border>
+                        </StackPanel>
+
+                        <Button x:Name="EqualizeButton"
+                                Content="Equalize"
+                                Height="26"
+                                Margin="0,0,14,0"
+                                Padding="10,2"
+                                Background="#FF272C3C"
+                                Foreground="White"
+                                BorderBrush="#44FFFFFF"
+                                Style="{StaticResource ModernButtonStyle}"
+                                Click="OnEqualizeClick" />
+
+                        <TextBlock Text="Gap" Foreground="#FFB8C1D4" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" />
+                        <Slider x:Name="GapSlider"
+                                Width="90"
+                                Minimum="0"
+                                Maximum="48"
+                                TickFrequency="2"
+                                IsSnapToTickEnabled="True"
+                                VerticalAlignment="Center"
+                                PreviewMouseLeftButtonDown="OnSliderDragStarted"
+                                PreviewMouseLeftButtonUp="OnSliderDragCompleted"
+                                ValueChanged="OnGapSliderChanged" />
+                        <TextBlock x:Name="GapValueText" Text="8 px" Foreground="White" Width="38" VerticalAlignment="Center" Margin="6,0,12,0" FontSize="12" />
+
+                        <TextBlock Text="Margin" Foreground="#FFB8C1D4" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" />
+                        <Slider x:Name="MarginSlider"
+                                Width="90"
+                                Minimum="0"
+                                Maximum="48"
+                                TickFrequency="2"
+                                IsSnapToTickEnabled="True"
+                                VerticalAlignment="Center"
+                                PreviewMouseLeftButtonDown="OnSliderDragStarted"
+                                PreviewMouseLeftButtonUp="OnSliderDragCompleted"
+                                ValueChanged="OnMarginSliderChanged" />
+                        <TextBlock x:Name="MarginValueText" Text="8 px" Foreground="White" Width="38" VerticalAlignment="Center" Margin="6,0,16,0" FontSize="12" />
+                    </StackPanel>
+
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="CancelButton"
+                                Content="Cancel"
+                                Height="30"
+                                Margin="0,0,8,0"
+                                Background="#FF272C3C"
+                                Foreground="#FFE2E8F0"
+                                BorderBrush="#44FFFFFF"
+                                Style="{StaticResource ModernButtonStyle}"
+                                Click="OnCancelClick" />
+                        <Button x:Name="SaveButton"
+                                Content="Save &amp; Apply"
+                                Height="30"
+                                Background="#FF2563EB"
+                                Foreground="White"
+                                BorderBrush="#FF60A5FA"
+                                FontWeight="SemiBold"
+                                Style="{StaticResource ModernButtonStyle}"
+                                Click="OnSaveClick" />
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- Hint bar -->
+                <TextBlock x:Name="HintBarText"
+                           Text="Drag dividers (hold Shift for 5% snap) • Tab + Arrow keys (Alt+Arrow 1%) • Del removes divider • Ctrl+Z Undo • Ctrl+Enter Save • Esc Close"
+                           Foreground="#FF94A3B8"
+                           FontSize="11"
+                           Margin="0,8,0,0"
+                           HorizontalAlignment="Center" />
+            </StackPanel>
+        </Border>
+
+        <!-- Unsaved Changes Modal Overlay -->
+        <Grid x:Name="UnsavedModalBackdrop"
+              Visibility="Collapsed"
+              Background="#99000000">
+            <Border MaxWidth="460"
+                    Padding="22"
+                    CornerRadius="12"
+                    Background="#FF1C202C"
+                    BorderBrush="#55FFFFFF"
+                    BorderThickness="1"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center">
+                <StackPanel>
+                    <TextBlock x:Name="UnsavedModalTitle"
+                               Foreground="White"
+                               FontSize="16"
+                               FontWeight="SemiBold"
+                               TextWrapping="Wrap" />
+                    <TextBlock x:Name="UnsavedModalMessage"
+                               Foreground="#FFC4CDDE"
+                               FontSize="13"
+                               Margin="0,10,0,18"
+                               TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="UnsavedCancelBtn"
+                                Content="Cancel"
+                                Margin="0,0,8,0"
+                                Background="#FF2A2F3E"
+                                Foreground="White"
+                                BorderBrush="#44FFFFFF"
+                                Style="{StaticResource ModernButtonStyle}"
+                                Click="OnUnsavedCancelClick" />
+                        <Button x:Name="UnsavedDiscardBtn"
+                                Content="Discard"
+                                Margin="0,0,8,0"
+                                Background="#FF451E24"
+                                Foreground="#FFFCA5A5"
+                                BorderBrush="#66EF4444"
+                                Style="{StaticResource ModernButtonStyle}"
+                                Click="OnUnsavedDiscardClick" />
+                        <Button x:Name="UnsavedSaveBtn"
+                                Content="Save"
+                                Background="#FF2563EB"
+                                Foreground="White"
+                                BorderBrush="#FF60A5FA"
+                                FontWeight="SemiBold"
+                                Style="{StaticResource ModernButtonStyle}"
+                                Click="OnUnsavedSaveClick" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

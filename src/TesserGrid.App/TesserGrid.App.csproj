@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\..\assets\icons\tessergrid.ico</ApplicationIcon>
+    <AssemblyName>TesserGrid</AssemblyName>
+    <RootNamespace>TesserGrid.App</RootNamespace>
+    <Version>0.1.0</Version>
+    <Product>TesserGrid</Product>
+    <Company>TesserGrid</Company>
+    <Description>Customizable regular and dynamic mosaic window tiling for Windows 10 and 11.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="System.Drawing" />
+    <Using Remove="System.Windows.Forms" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TesserGrid.Core\TesserGrid.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="..\..\assets\icons\tessergrid.ico" Link="Resources\tessergrid.ico" />
+  </ItemGroup>
+</Project>

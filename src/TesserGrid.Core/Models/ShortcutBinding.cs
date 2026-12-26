@@ -1,0 +1,333 @@
+namespace TesserGrid.Core.Models;
+
+public enum ShortcutAction
+{
+    MoveLeft,
+    MoveRight,
+    MoveUp,
+    MoveDown,
+    MoveToNextDisplay,
+    MoveToPreviousDisplay,
+    ExpandLeft,
+    ExpandRight,
+    ExpandUp,
+    ExpandDown,
+    ShrinkLeft,
+    ShrinkRight,
+    ShrinkUp,
+    ShrinkDown,
+    SnapFullGrid,
+    UndoLastSnap,
+    ToggleGridEditor,
+    CycleNextLayout,
+    ToggleLockGridLayout,
+}
+
+public enum ShortcutCategory
+{
+    Move,
+    Expand,
+    Shrink,
+    Workspace,
+}
+
+public sealed record ShortcutActionMetadata(
+    ShortcutAction Action,
+    string JsonKey,
+    string Title,
+    ShortcutCategory Category);
+
+public readonly record struct ShortcutModifiers(
+    bool Control = false,
+    bool Alt = false,
+    bool Shift = false,
+    bool Win = false)
+{
+    public bool HasAny => Control || Alt || Shift || Win;
+
+    /// <summary>Win32 RegisterHotKey MOD_* bitmask (MOD_ALT=0x0001, MOD_CONTROL=0x0002, MOD_SHIFT=0x0004, MOD_WIN=0x0008).</summary>
+    public uint ToWin32Modifiers()
+    {
+        uint flags = 0;
+        if (Alt) flags |= 0x0001;
+        if (Control) flags |= 0x0002;
+        if (Shift) flags |= 0x0004;
+        if (Win) flags |= 0x0008;
+        return flags;
+    }
+}
+
+public sealed record ShortcutBinding(string Key, ShortcutModifiers Modifiers)
+{
+    public string FormatDisplay()
+    {
+        var parts = new List<string>();
+        if (Modifiers.Control) parts.Add("Ctrl");
+        if (Modifiers.Alt) parts.Add("Alt");
+        if (Modifiers.Shift) parts.Add("Shift");
+        if (Modifiers.Win) parts.Add("Win");
+        parts.Add(DisplayKeyLabel(Key));
+        return string.Join("+", parts);
+    }
+
+    public string CanonicalKey()
+    {
+        var parts = new List<string>();
+        if (Modifiers.Control) parts.Add("ctrl");
+        if (Modifiers.Alt) parts.Add("alt");
+        if (Modifiers.Shift) parts.Add("shift");
+        if (Modifiers.Win) parts.Add("win");
+        parts.Add(Key.Trim().ToLowerInvariant());
+        return string.Join("+", parts);
+    }
+
+    /// <summary>Maps normalized portable key names to Win32 Virtual-Key (VK_*) codes.</summary>
+    public uint ToWin32VirtualKey()
+    {
+        var k = Key.Trim();
+        if (k.Length == 1)
+        {
+            var upper = char.ToUpperInvariant(k[0]);
+            if (upper is >= 'A' and <= 'Z') return upper;
+            if (upper is >= '0' and <= '9') return upper;
+            return upper switch
+            {
+                ']' => 0xDD, // VK_OEM_6
+                '[' => 0xDB, // VK_OEM_4
+                ';' => 0xBA,
+                '=' => 0xBB,
+                ',' => 0xBC,
+                '-' => 0xBD,
+                '.' => 0xBE,
+                '/' => 0xBF,
+                '`' => 0xC0,
+                '\\' => 0xDC,
+                '\'' => 0xDE,
+                _ => 0,
+            };
+        }
+
+        return k.ToLowerInvariant() switch
+        {
+            "left" => 0x25,       // VK_LEFT
+            "up" => 0x26,         // VK_UP
+            "right" => 0x27,      // VK_RIGHT
+            "down" => 0x28,       // VK_DOWN
+            "return" or "enter" => 0x0D, // VK_RETURN
+            "space" => 0x20,      // VK_SPACE
+            "tab" => 0x09,        // VK_TAB
+            "escape" or "esc" => 0x1B,
+            "backspace" => 0x08,
+            "delete" => 0x2E,
+            "page_up" or "pageup" or "pgup" => 0x21,
+            "page_down" or "pagedown" or "pgdn" => 0x22,
+            "home" => 0x24,
+            "end" => 0x23,
+            "bracketright" => 0xDD,
+            "bracketleft" => 0xDB,
+            "f1" => 0x70,
+            "f2" => 0x71,
+            "f3" => 0x72,
+            "f4" => 0x73,
+            "f5" => 0x74,
+            "f6" => 0x75,
+            "f7" => 0x76,
+            "f8" => 0x77,
+            "f9" => 0x78,
+            "f10" => 0x79,
+            "f11" => 0x7A,
+            "f12" => 0x7B,
+            _ => 0,
+        };
+    }
+
+    public static string? KeyNameFromWin32VirtualKey(uint vk) => vk switch
+    {
+        >= 0x41 and <= 0x5A => ((char)vk).ToString().ToLowerInvariant(),
+        >= 0x30 and <= 0x39 => ((char)vk).ToString(),
+        0x25 => "Left",
+        0x26 => "Up",
+        0x27 => "Right",
+        0x28 => "Down",
+        0x0D => "Return",
+        0x20 => "space",
+        0x21 => "Page_Up",
+        0x22 => "Page_Down",
+        0x23 => "End",
+        0x24 => "Home",
+        0xDD => "bracketright",
+        0xDB => "bracketleft",
+        >= 0x70 and <= 0x7B => $"F{vk - 0x6F}",
+        _ => null,
+    };
+
+    private static string DisplayKeyLabel(string key) => key.Trim().ToLowerInvariant() switch
+    {
+        "left" => "←",
+        "right" => "→",
+        "up" => "↑",
+        "down" => "↓",
+        "return" or "enter" => "Enter",
+        "bracketright" or "]" => "]",
+        "bracketleft" or "[" => "[",
+        "space" => "Space",
+        "page_up" or "pageup" => "PgUp",
+        "page_down" or "pagedown" => "PgDn",
+        "escape" => "Esc",
+        "backspace" => "Backspace",
+        var s when s.Length == 1 => s.ToUpperInvariant(),
+        _ => key,
+    };
+}
+
+public static class ShortcutCatalog
+{
+    public static readonly IReadOnlyList<ShortcutAction> AllActions =
+    [
+        ShortcutAction.MoveLeft,
+        ShortcutAction.MoveRight,
+        ShortcutAction.MoveUp,
+        ShortcutAction.MoveDown,
+        ShortcutAction.MoveToNextDisplay,
+        ShortcutAction.MoveToPreviousDisplay,
+        ShortcutAction.ExpandLeft,
+        ShortcutAction.ExpandRight,
+        ShortcutAction.ExpandUp,
+        ShortcutAction.ExpandDown,
+        ShortcutAction.ShrinkLeft,
+        ShortcutAction.ShrinkRight,
+        ShortcutAction.ShrinkUp,
+        ShortcutAction.ShrinkDown,
+        ShortcutAction.SnapFullGrid,
+        ShortcutAction.UndoLastSnap,
+        ShortcutAction.ToggleGridEditor,
+        ShortcutAction.CycleNextLayout,
+        ShortcutAction.ToggleLockGridLayout,
+    ];
+
+    public static readonly IReadOnlyDictionary<ShortcutCategory, string> CategoryLabels =
+        new Dictionary<ShortcutCategory, string>
+        {
+            [ShortcutCategory.Move] = "Move Window",
+            [ShortcutCategory.Expand] = "Expand Span",
+            [ShortcutCategory.Shrink] = "Shrink Span",
+            [ShortcutCategory.Workspace] = "Workspace & Editor",
+        };
+
+    public static readonly IReadOnlyDictionary<ShortcutAction, ShortcutActionMetadata> Metadata =
+        new Dictionary<ShortcutAction, ShortcutActionMetadata>
+        {
+            [ShortcutAction.MoveLeft] = new(ShortcutAction.MoveLeft, "moveLeft", "Move Window Left", ShortcutCategory.Move),
+            [ShortcutAction.MoveRight] = new(ShortcutAction.MoveRight, "moveRight", "Move Window Right", ShortcutCategory.Move),
+            [ShortcutAction.MoveUp] = new(ShortcutAction.MoveUp, "moveUp", "Move Window Up", ShortcutCategory.Move),
+            [ShortcutAction.MoveDown] = new(ShortcutAction.MoveDown, "moveDown", "Move Window Down", ShortcutCategory.Move),
+            [ShortcutAction.MoveToNextDisplay] = new(ShortcutAction.MoveToNextDisplay, "moveToNextDisplay", "Move Window to Next Display", ShortcutCategory.Move),
+            [ShortcutAction.MoveToPreviousDisplay] = new(ShortcutAction.MoveToPreviousDisplay, "moveToPreviousDisplay", "Move Window to Previous Display", ShortcutCategory.Move),
+
+            [ShortcutAction.ExpandLeft] = new(ShortcutAction.ExpandLeft, "expandLeft", "Expand Span Left", ShortcutCategory.Expand),
+            [ShortcutAction.ExpandRight] = new(ShortcutAction.ExpandRight, "expandRight", "Expand Span Right", ShortcutCategory.Expand),
+            [ShortcutAction.ExpandUp] = new(ShortcutAction.ExpandUp, "expandUp", "Expand Span Up", ShortcutCategory.Expand),
+            [ShortcutAction.ExpandDown] = new(ShortcutAction.ExpandDown, "expandDown", "Expand Span Down", ShortcutCategory.Expand),
+
+            [ShortcutAction.ShrinkLeft] = new(ShortcutAction.ShrinkLeft, "shrinkLeft", "Shrink Span from Right", ShortcutCategory.Shrink),
+            [ShortcutAction.ShrinkRight] = new(ShortcutAction.ShrinkRight, "shrinkRight", "Shrink Span from Left", ShortcutCategory.Shrink),
+            [ShortcutAction.ShrinkUp] = new(ShortcutAction.ShrinkUp, "shrinkUp", "Shrink Span from Bottom", ShortcutCategory.Shrink),
+            [ShortcutAction.ShrinkDown] = new(ShortcutAction.ShrinkDown, "shrinkDown", "Shrink Span from Top", ShortcutCategory.Shrink),
+
+            [ShortcutAction.SnapFullGrid] = new(ShortcutAction.SnapFullGrid, "snapFullGrid", "Snap to Full Grid", ShortcutCategory.Workspace),
+            [ShortcutAction.UndoLastSnap] = new(ShortcutAction.UndoLastSnap, "undoLastSnap", "Undo Last Snap", ShortcutCategory.Workspace),
+            [ShortcutAction.ToggleGridEditor] = new(ShortcutAction.ToggleGridEditor, "toggleGridEditor", "Open Grid Layout Editor", ShortcutCategory.Workspace),
+            [ShortcutAction.CycleNextLayout] = new(ShortcutAction.CycleNextLayout, "cycleNextLayout", "Cycle Next Grid Layout", ShortcutCategory.Workspace),
+            [ShortcutAction.ToggleLockGridLayout] = new(ShortcutAction.ToggleLockGridLayout, "toggleLockGridLayout", "Toggle Lock Grid Layout", ShortcutCategory.Workspace),
+        };
+
+    public static bool TryParseJsonKey(string key, out ShortcutAction action)
+    {
+        foreach (var entry in Metadata.Values)
+        {
+            if (string.Equals(entry.JsonKey, key, StringComparison.OrdinalIgnoreCase))
+            {
+                action = entry.Action;
+                return true;
+            }
+        }
+        action = default;
+        return false;
+    }
+
+    /// <summary>
+    /// Non-conflicting default Windows shortcuts (avoids Win+Arrows Aero Snap and Win+Ctrl+Arrows Virtual Desktops).
+    /// </summary>
+    public static Dictionary<ShortcutAction, ShortcutBinding> DefaultWindowsShortcuts() => new()
+    {
+        [ShortcutAction.MoveLeft] = new("Left", new(Control: true, Alt: true)),
+        [ShortcutAction.MoveRight] = new("Right", new(Control: true, Alt: true)),
+        [ShortcutAction.MoveUp] = new("Up", new(Control: true, Alt: true)),
+        [ShortcutAction.MoveDown] = new("Down", new(Control: true, Alt: true)),
+        [ShortcutAction.MoveToNextDisplay] = new("Right", new(Control: true, Alt: true, Win: true)),
+        [ShortcutAction.MoveToPreviousDisplay] = new("Left", new(Control: true, Alt: true, Win: true)),
+
+        [ShortcutAction.ExpandLeft] = new("Left", new(Control: true, Alt: true, Shift: true)),
+        [ShortcutAction.ExpandRight] = new("Right", new(Control: true, Alt: true, Shift: true)),
+        [ShortcutAction.ExpandUp] = new("Up", new(Control: true, Alt: true, Shift: true)),
+        [ShortcutAction.ExpandDown] = new("Down", new(Control: true, Alt: true, Shift: true)),
+
+        [ShortcutAction.ShrinkLeft] = new("Left", new(Control: true, Shift: true, Win: true)),
+        [ShortcutAction.ShrinkRight] = new("Right", new(Control: true, Shift: true, Win: true)),
+        [ShortcutAction.ShrinkUp] = new("Up", new(Control: true, Shift: true, Win: true)),
+        [ShortcutAction.ShrinkDown] = new("Down", new(Control: true, Shift: true, Win: true)),
+
+        [ShortcutAction.SnapFullGrid] = new("Return", new(Control: true, Alt: true)),
+        [ShortcutAction.UndoLastSnap] = new("z", new(Control: true, Alt: true)),
+        [ShortcutAction.ToggleGridEditor] = new("g", new(Control: true, Alt: true)),
+        [ShortcutAction.CycleNextLayout] = new("bracketright", new(Control: true, Alt: true)),
+        [ShortcutAction.ToggleLockGridLayout] = new("l", new(Control: true, Alt: true)),
+    };
+
+    public static Dictionary<ShortcutAction, List<string>> FindConflicts(
+        IReadOnlyDictionary<ShortcutAction, ShortcutBinding> bindings,
+        IReadOnlySet<ShortcutAction>? failedRegistrations = null)
+    {
+        var bySig = new Dictionary<string, List<ShortcutAction>>(StringComparer.Ordinal);
+        foreach (var action in AllActions)
+        {
+            if (!bindings.TryGetValue(action, out var binding)) continue;
+            var sig = binding.CanonicalKey();
+            if (!bySig.TryGetValue(sig, out var list))
+            {
+                list = [];
+                bySig[sig] = list;
+            }
+            list.Add(action);
+        }
+
+        var conflicts = new Dictionary<ShortcutAction, List<string>>();
+        foreach (var action in AllActions)
+        {
+            var reasons = new List<string>();
+            if (bindings.TryGetValue(action, out var binding))
+            {
+                var sig = binding.CanonicalKey();
+                if (bySig.TryGetValue(sig, out var peers))
+                {
+                    foreach (var peer in peers)
+                    {
+                        if (peer != action)
+                        {
+                            reasons.Add($"Duplicates \"{Metadata[peer].Title}\"");
+                        }
+                    }
+                }
+            }
+            if (failedRegistrations is not null && failedRegistrations.Contains(action))
+            {
+                reasons.Add("Could not register hotkey (in use by Windows or another app)");
+            }
+            if (reasons.Count > 0)
+            {
+                conflicts[action] = reasons;
+            }
+        }
+        return conflicts;
+    }
+}

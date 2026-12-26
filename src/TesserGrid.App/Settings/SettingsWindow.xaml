@@ -1,0 +1,352 @@
+<Window x:Class="TesserGrid.App.Settings.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="TesserGrid Settings"
+        Width="760"
+        Height="640"
+        MinWidth="680"
+        MinHeight="560"
+        WindowStartupLocation="CenterScreen">
+    <Grid x:Name="RootGrid" Margin="14">
+        <TabControl x:Name="MainTabs">
+            <!-- GENERAL TAB -->
+            <TabItem Header="General">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14">
+                    <StackPanel x:Name="GeneralPanel" MaxWidth="660" HorizontalAlignment="Left">
+                        <TextBlock Text="Drag-to-Snap" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
+
+                        <CheckBox x:Name="EnableDragCheck"
+                                  Content="Enable Drag-to-Snap Overlay"
+                                  Margin="0,0,0,10"
+                                  Checked="OnGeneralChanged"
+                                  Unchecked="OnGeneralChanged" />
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="210" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Activation Key:" VerticalAlignment="Center" />
+                            <ComboBox x:Name="DragTriggerCombo" Grid.Column="1" Width="260" HorizontalAlignment="Left" SelectionChanged="OnGeneralComboChanged" />
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="210" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Sweep-Span Key:" VerticalAlignment="Center" />
+                            <ComboBox x:Name="SweepModifierCombo" Grid.Column="1" Width="260" HorizontalAlignment="Left" SelectionChanged="OnGeneralComboChanged" />
+                        </Grid>
+
+                        <CheckBox x:Name="AutoSpanCheck"
+                                  Content="Auto-Span Across Dividers &amp; Corners"
+                                  Margin="0,4,0,8"
+                                  Checked="OnGeneralChanged"
+                                  Unchecked="OnGeneralChanged" />
+
+                        <Grid Margin="20,0,0,16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="190" />
+                                <ColumnDefinition Width="220" />
+                                <ColumnDefinition Width="60" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Divider Sensitivity:" VerticalAlignment="Center" />
+                            <Slider x:Name="DividerThresholdSlider"
+                                    Grid.Column="1"
+                                    Minimum="8"
+                                    Maximum="48"
+                                    TickFrequency="2"
+                                    IsSnapToTickEnabled="True"
+                                    VerticalAlignment="Center"
+                                    ValueChanged="OnDividerThresholdChanged" />
+                            <TextBlock x:Name="DividerThresholdText" Grid.Column="2" Text="24 px" VerticalAlignment="Center" Margin="10,0,0,0" />
+                        </Grid>
+
+                        <Separator Margin="0,4,0,14" />
+
+                        <TextBlock Text="Grid Resizing &amp; Protection" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
+
+                        <CheckBox x:Name="LinkedResizeCheck"
+                                  Content="Linked Window Resizing (resize snapped windows together along shared dividers)"
+                                  Margin="0,0,0,10"
+                                  Checked="OnGeneralChanged"
+                                  Unchecked="OnGeneralChanged" />
+
+                        <CheckBox x:Name="LockGridCheck"
+                                  Content="Lock Grid Layout"
+                                  Margin="0,0,0,4"
+                                  Checked="OnGeneralChanged"
+                                  Unchecked="OnGeneralChanged" />
+                        <TextBlock Text="Prevents accidental divider shifts during linked window resizing. Use the Grid Editor to intentionally modify locked layouts."
+                                   FontSize="11.5"
+                                   Opacity="0.72"
+                                   TextWrapping="Wrap"
+                                   Margin="22,0,0,16" />
+
+                        <Separator Margin="0,4,0,14" />
+
+                        <TextBlock Text="System &amp; Updates" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
+
+                        <CheckBox x:Name="LaunchAtLoginCheck"
+                                  Content="Launch TesserGrid at Windows sign-in"
+                                  Margin="0,0,0,12"
+                                  Checked="OnGeneralChanged"
+                                  Unchecked="OnGeneralChanged" />
+
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,18">
+                            <Button x:Name="GeneralCheckUpdatesBtn"
+                                    Content="Check for Updates…"
+                                    Padding="12,5"
+                                    Click="OnCheckUpdatesClick" />
+                            <TextBlock x:Name="GeneralUpdateStatusText"
+                                       VerticalAlignment="Center"
+                                       Margin="12,0,0,0"
+                                       FontSize="12"
+                                       Opacity="0.8" />
+                        </StackPanel>
+
+                        <Separator Margin="0,4,0,14" />
+
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="ResetOptionsBtn"
+                                    Content="Reset Options…"
+                                    Padding="12,5"
+                                    Foreground="#FFDC2626"
+                                    Click="OnResetOptionsClick" />
+                            <TextBlock Text="Restores General settings, Shortcuts, and Excluded Apps to defaults (keeps your grid layouts)."
+                                       FontSize="11.5"
+                                       Opacity="0.72"
+                                       VerticalAlignment="Center"
+                                       Margin="12,0,0,0"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- SHORTCUTS TAB -->
+            <TabItem Header="Shortcuts">
+                <DockPanel Margin="12">
+                    <Border x:Name="ShortcutConflictBanner"
+                            DockPanel.Dock="Top"
+                            Visibility="Collapsed"
+                            Background="#26F59E0B"
+                            BorderBrush="#99F59E0B"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="12,8"
+                            Margin="0,0,0,10">
+                        <TextBlock x:Name="ShortcutConflictText"
+                                   TextWrapping="Wrap"
+                                   FontSize="12.5" />
+                    </Border>
+
+                    <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+                        <TextBlock DockPanel.Dock="Left"
+                                   Text="Click any shortcut to record a new key combination. Press Esc to cancel, or Backspace/Delete to clear."
+                                   FontSize="11.5"
+                                   Opacity="0.72"
+                                   VerticalAlignment="Center" />
+                        <Button DockPanel.Dock="Right"
+                                Content="Reset Shortcuts to Defaults"
+                                Padding="12,5"
+                                Click="OnResetShortcutsClick" />
+                    </DockPanel>
+
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="ShortcutsListPanel" Margin="0,0,8,0" />
+                    </ScrollViewer>
+                </DockPanel>
+            </TabItem>
+
+            <!-- GRID & SPACING TAB -->
+            <TabItem Header="Grid &amp; Spacing">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14">
+                    <StackPanel MaxWidth="660" HorizontalAlignment="Left">
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="150" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Monitor:" VerticalAlignment="Center" />
+                            <ComboBox x:Name="GridMonitorCombo" Grid.Column="1" Width="320" HorizontalAlignment="Left" SelectionChanged="OnGridMonitorChanged" />
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="150" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Virtual Desktop:" VerticalAlignment="Center" />
+                            <ComboBox x:Name="GridWorkspaceCombo" Grid.Column="1" Width="320" HorizontalAlignment="Left" SelectionChanged="OnGridWorkspaceChanged" />
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="150" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Assigned Grid:" VerticalAlignment="Center" />
+                            <ComboBox x:Name="GridLayoutCombo" Grid.Column="1" Width="320" HorizontalAlignment="Left" SelectionChanged="OnGridLayoutChanged" />
+                        </Grid>
+
+                        <StackPanel Orientation="Horizontal" Margin="150,0,0,14">
+                            <Button x:Name="UseMonitorDefaultBtn"
+                                    Content="Use Monitor Default"
+                                    Visibility="Collapsed"
+                                    Padding="10,4"
+                                    Margin="0,0,8,0"
+                                    Click="OnUseMonitorDefaultClick" />
+                            <Button x:Name="ClearUnusedOverridesBtn"
+                                    Content="Clear Unused Overrides"
+                                    Visibility="Collapsed"
+                                    Padding="10,4"
+                                    Click="OnClearUnusedOverridesClick" />
+                        </StackPanel>
+
+                        <!-- Miniature Grid Preview -->
+                        <Border BorderThickness="1"
+                                BorderBrush="#44888888"
+                                Background="#FF141822"
+                                CornerRadius="10"
+                                Height="175"
+                                Width="340"
+                                HorizontalAlignment="Left"
+                                Margin="0,0,0,12">
+                            <Canvas x:Name="GridPreviewCanvas" Width="340" Height="175" />
+                        </Border>
+
+                        <Button Content="Open Interactive Grid Editor…"
+                                HorizontalAlignment="Left"
+                                Padding="14,7"
+                                Margin="0,0,0,16"
+                                FontWeight="SemiBold"
+                                Click="OnOpenGridEditorClick" />
+
+                        <Separator Margin="0,0,0,14" />
+
+                        <TextBlock Text="Spacing" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8" />
+
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="150" />
+                                <ColumnDefinition Width="260" />
+                                <ColumnDefinition Width="60" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Window Gap:" VerticalAlignment="Center" />
+                            <Slider x:Name="SettingsGapSlider" Grid.Column="1" Minimum="0" Maximum="48" TickFrequency="2" IsSnapToTickEnabled="True" ValueChanged="OnSettingsGapChanged" />
+                            <TextBlock x:Name="SettingsGapText" Grid.Column="2" Text="8 px" VerticalAlignment="Center" Margin="10,0,0,0" />
+                        </Grid>
+
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="150" />
+                                <ColumnDefinition Width="260" />
+                                <ColumnDefinition Width="60" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Screen Margin:" VerticalAlignment="Center" />
+                            <Slider x:Name="SettingsMarginSlider" Grid.Column="1" Minimum="0" Maximum="48" TickFrequency="2" IsSnapToTickEnabled="True" ValueChanged="OnSettingsMarginChanged" />
+                            <TextBlock x:Name="SettingsMarginText" Grid.Column="2" Text="8 px" VerticalAlignment="Center" Margin="10,0,0,0" />
+                        </Grid>
+
+                        <TextBlock Text="Spacing is saved per grid layout preset."
+                                   FontSize="11.5"
+                                   Opacity="0.72"
+                                   Margin="0,0,0,16" />
+
+                        <Separator Margin="0,0,0,14" />
+
+                        <TextBlock Text="Import, Export &amp; Reset" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="Export Layouts…" Padding="12,5" Margin="0,0,8,0" Click="OnExportLayoutsClick" />
+                            <Button Content="Import Layouts…" Padding="12,5" Margin="0,0,18,0" Click="OnImportLayoutsClick" />
+                            <Button Content="Reset All Grids…" Padding="12,5" Foreground="#FFDC2626" Click="OnResetAllGridsClick" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- EXCLUDED APPS TAB -->
+            <TabItem Header="Excluded Apps">
+                <DockPanel Margin="14">
+                    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+                        <TextBlock Text="Windows from excluded apps are ignored by drag-to-snap, keyboard snapping, and linked window resizing."
+                                   TextWrapping="Wrap"
+                                   Opacity="0.8"
+                                   Margin="0,0,0,12" />
+
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <ComboBox x:Name="RunningAppsCombo" Width="280" Margin="0,0,8,0" />
+                            <Button Content="Add Running App" Padding="12,4" Margin="0,0,8,0" Click="OnAddRunningAppClick" />
+                            <Button Content="Refresh" Padding="10,4" Click="OnRefreshRunningAppsClick" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal">
+                            <TextBox x:Name="ManualAppTextBox"
+                                     Width="280"
+                                     Height="26"
+                                     VerticalContentAlignment="Center"
+                                     Margin="0,0,8,0"
+                                     ToolTip="Enter a process executable name (e.g. notepad.exe) or Win32 window class name" />
+                            <Button Content="Add Process / Class" Padding="12,4" Click="OnAddManualAppClick" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="ExcludedAppsListPanel" />
+                    </ScrollViewer>
+                </DockPanel>
+            </TabItem>
+
+            <!-- ABOUT TAB -->
+            <TabItem Header="About">
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24">
+                    <Image Source="pack://application:,,,/Resources/tessergrid.ico"
+                           Width="76"
+                           Height="76"
+                           HorizontalAlignment="Center"
+                           Margin="0,0,0,12" />
+                    <TextBlock Text="TesserGrid for Windows"
+                               FontSize="20"
+                               FontWeight="SemiBold"
+                               HorizontalAlignment="Center" />
+                    <TextBlock x:Name="AboutVersionText"
+                               Text="Version 0.1.0"
+                               FontSize="13"
+                               Opacity="0.78"
+                               HorizontalAlignment="Center"
+                               Margin="0,4,0,6" />
+                    <TextBlock Text="Customizable regular and dynamic mosaic window tiling for Windows 10 &amp; 11 (x64 &amp; ARM64)."
+                               FontSize="12.5"
+                               Opacity="0.82"
+                               TextAlignment="Center"
+                               MaxWidth="420"
+                               TextWrapping="Wrap"
+                               Margin="0,0,0,8" />
+                    <TextBlock Text="Licensed under GNU GPL v3.0"
+                               FontSize="11.5"
+                               Opacity="0.65"
+                               HorizontalAlignment="Center"
+                               Margin="0,0,0,18" />
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,16">
+                        <Button Content="tessergrid.app" Padding="12,5" Margin="4,0" Click="OnOpenWebsiteClick" />
+                        <Button Content="GitHub" Padding="12,5" Margin="4,0" Click="OnOpenGitHubClick" />
+                        <Button Content="Releases" Padding="12,5" Margin="4,0" Click="OnOpenReleasesClick" />
+                        <Button Content="Report Issue" Padding="12,5" Margin="4,0" Click="OnOpenIssuesClick" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Button Content="Check for Updates…" Padding="14,6" Click="OnCheckUpdatesClick" />
+                    </StackPanel>
+                    <TextBlock x:Name="AboutUpdateStatusText"
+                               HorizontalAlignment="Center"
+                               Margin="0,10,0,0"
+                               FontSize="12"
+                               Opacity="0.8" />
+                </StackPanel>
+            </TabItem>
+        </TabControl>
+    </Grid>
+</Window>

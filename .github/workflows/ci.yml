@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    name: Build, Test & Verify Publish (Windows)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Restore dependencies
+        run: dotnet restore TesserGrid.sln
+
+      - name: Build solution (Release)
+        run: dotnet build TesserGrid.sln -c Release --no-restore
+
+      - name: Run unit tests
+        run: dotnet test tests/TesserGrid.Core.Tests/TesserGrid.Core.Tests.csproj -c Release --no-build --verbosity normal
+
+      - name: Verify self-contained publish (win-x64)
+        run: |
+          dotnet publish src/TesserGrid.App/TesserGrid.App.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o artifacts/win-x64
+
+      - name: Verify self-contained publish (win-arm64)
+        run: |
+          dotnet publish src/TesserGrid.App/TesserGrid.App.csproj `
+            -c Release `
+            -r win-arm64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o artifacts/win-arm64

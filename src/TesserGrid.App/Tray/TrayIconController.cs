@@ -1,0 +1,390 @@
+using Drawing = System.Drawing;
+using WinForms = System.Windows.Forms;
+using TesserGrid.App.State;
+using TesserGrid.Core.Geometry;
+using TesserGrid.Core.Models;
+using TesserGrid.Core.Runtime;
+
+namespace TesserGrid.App.Tray;
+
+internal sealed class TrayIconController : IDisposable
+{
+    private readonly AppController _app;
+    private readonly WinForms.NotifyIcon _notifyIcon;
+    private readonly WinForms.ContextMenuStrip _menu;
+    private readonly Drawing.Icon _appIcon;
+    private bool _disposed;
+
+    public TrayIconController(AppController app)
+    {
+        _app = app;
+        _appIcon = LoadEmbeddedIcon();
+        _menu = new WinForms.ContextMenuStrip();
+        _menu.Opening += (_, _) => RebuildMenu();
+
+        _notifyIcon = new WinForms.NotifyIcon
+        {
+            Icon = _appIcon,
+            Text = "TesserGrid",
+            Visible = true,
+            ContextMenuStrip = _menu,
+        };
+        _notifyIcon.DoubleClick += (_, _) => _app.OpenGridEditor();
+    }
+
+    private void RebuildMenu()
+    {
+        _menu.Items.Clear();
+
+        var displays = _app.GetDisplays();
+        var activeDisplay = _app.Core.ResolveActiveDisplay() ?? DisplayHelpers.PrimaryDisplay(displays);
+        var activeDisplayId = activeDisplay?.Id ?? "primary";
+        var activeWorkspace = _app.GetActiveWorkspace(activeDisplayId);
+        var activeSpaceId = activeWorkspace?.Id;
+        var activeLayout = _app.State.ResolveLayoutForWorkspace(activeDisplayId, activeSpaceId);
+        var settings = _app.State.Settings;
+
+        // Status header
+        var wsPrefix = !string.IsNullOrWhiteSpace(activeWorkspace?.Name) ? $"{activeWorkspace.Name} • " : "";
+        var lockTag = settings.LockGridLayout ? " 🔒" : "";
+        var header = new WinForms.ToolStripMenuItem($"{wsPrefix}{activeLayout.Name} ({activeLayout.SummaryLabel}){lockTag}")
+        {
+            Enabled = false,
+        };
+        _menu.Items.Add(header);
+        _menu.Items.Add(new WinForms.ToolStripSeparator());
+
+        // Edit Grid Layout
+        var editItem = new WinForms.ToolStripMenuItem("Edit Grid Layout…");
+        editItem.Click += (_, _) => _app.OpenGridEditor(activeDisplay, activeSpaceId);
+        _menu.Items.Add(editItem);
+
+        // Switch Layout submenu (grouped Default / Custom)
+        var switchMenu = new WinForms.ToolStripMenuItem("Switch Layout");
+        var defaultLayouts = _app.Core.DefaultLayouts;
+        var customLayouts = _app.Core.CustomLayouts;
+
+        if (defaultLayouts.Count > 0)
+        {
+            switchMenu.DropDownItems.Add(new WinForms.ToolStripMenuItem("Default") { Enabled = false });
+            foreach (var layout in defaultLayouts)
+            {
+                var item = new WinForms.ToolStripMenuItem($"{layout.Name}  ({layout.SummaryLabel})")
+                {
+                    Checked = string.Equals(layout.Id, activeLayout.Id, StringComparison.Ordinal),
+                };
+                var id = layout.Id;
+                item.Click += (_, _) => _app.SelectLayoutWithEditorGuard(id, activeDisplayId, activeSpaceId);
+                switchMenu.DropDownItems.Add(item);
+            }
+        }
+
+        if (customLayouts.Count > 0)
+        {
+            if (defaultLayouts.Count > 0) switchMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+            switchMenu.DropDownItems.Add(new WinForms.ToolStripMenuItem("Custom") { Enabled = false });
+            foreach (var layout in customLayouts)
+            {
+                var item = new WinForms.ToolStripMenuItem($"{layout.Name}  ({layout.SummaryLabel})")
+                {
+                    Checked = string.Equals(layout.Id, activeLayout.Id, StringComparison.Ordinal),
+                };
+                var id = layout.Id;
+                item.Click += (_, _) => _app.SelectLayoutWithEditorGuard(id, activeDisplayId, activeSpaceId);
+                switchMenu.DropDownItems.Add(item);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(activeSpaceId))
+        {
+            switchMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+            var setMonitorDefault = new WinForms.ToolStripMenuItem("Set Current Layout as Monitor Default");
+            setMonitorDefault.Click += (_, _) => _app.SelectLayoutWithEditorGuard(activeLayout.Id, activeDisplayId, spaceId: null);
+            switchMenu.DropDownItems.Add(setMonitorDefault);
+
+            if (_app.State.HasWorkspaceAssignment(activeDisplayId, activeSpaceId))
+            {
+                var wsName = activeWorkspace?.Name ?? "Current Desktop";
+                var clearOverride = new WinForms.ToolStripMenuItem($"Use Monitor Default on {wsName}");
+                clearOverride.Click += (_, _) => _app.Core.ClearWorkspaceOverride(activeDisplayId, activeSpaceId);
+                switchMenu.DropDownItems.Add(clearOverride);
+            }
+        }
+        _menu.Items.Add(switchMenu);
+
+        // Window Gap submenu
+        var gapMenu = new WinForms.ToolStripMenuItem($"Window Gap: {(int)Math.Round(activeLayout.CellGap)} px");
+        foreach (var preset in new[] { 0, 4, 6, 8, 12, 16, 20, 24, 32 })
+        {
+            var p = preset;
+            var item = new WinForms.ToolStripMenuItem($"{p} px")
+            {
+                Checked = Math.Abs(activeLayout.CellGap - p) < 0.5,
+            };
+            item.Click += (_, _) => _app.Core.SetActiveWindowGap(p);
+            gapMenu.DropDownItems.Add(item);
+        }
+        gapMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+        var incGap = new WinForms.ToolStripMenuItem("Increase Gap (+2 px)");
+        incGap.Click += (_, _) => _app.Core.SetActiveWindowGap(activeLayout.CellGap + 2);
+        var decGap = new WinForms.ToolStripMenuItem("Decrease Gap (−2 px)");
+        decGap.Click += (_, _) => _app.Core.SetActiveWindowGap(activeLayout.CellGap - 2);
+        gapMenu.DropDownItems.Add(incGap);
+        gapMenu.DropDownItems.Add(decGap);
+        _menu.Items.Add(gapMenu);
+
+        // Screen Margin submenu
+        var marginMenu = new WinForms.ToolStripMenuItem($"Screen Margin: {(int)Math.Round(activeLayout.OuterMargin)} px");
+        foreach (var preset in new[] { 0, 4, 8, 12, 16, 24 })
+        {
+            var p = preset;
+            var item = new WinForms.ToolStripMenuItem($"{p} px")
+            {
+                Checked = Math.Abs(activeLayout.OuterMargin - p) < 0.5,
+            };
+            item.Click += (_, _) => _app.Core.SetActiveOuterMargin(p);
+            marginMenu.DropDownItems.Add(item);
+        }
+        _menu.Items.Add(marginMenu);
+
+        // Adjust Rows & Columns / Equalize Dynamic Splits
+        if (activeLayout.IsMosaic)
+        {
+            var eqMosaic = new WinForms.ToolStripMenuItem("Equalize Dynamic Splits");
+            eqMosaic.Click += (_, _) => _app.Core.EqualizeActiveLayout();
+            _menu.Items.Add(eqMosaic);
+        }
+        else
+        {
+            var adjustMenu = new WinForms.ToolStripMenuItem("Adjust Rows & Columns");
+            var addCol = new WinForms.ToolStripMenuItem("Add Column");
+            addCol.Click += (_, _) => _app.Core.AddTrackToActiveLayout(TrackAxis.Column);
+            var remCol = new WinForms.ToolStripMenuItem("Remove Column") { Enabled = activeLayout.ColumnCount > 1 };
+            remCol.Click += (_, _) => _app.Core.RemoveTrackFromActiveLayout(TrackAxis.Column);
+            var addRow = new WinForms.ToolStripMenuItem("Add Row");
+            addRow.Click += (_, _) => _app.Core.AddTrackToActiveLayout(TrackAxis.Row);
+            var remRow = new WinForms.ToolStripMenuItem("Remove Row") { Enabled = activeLayout.RowCount > 1 };
+            remRow.Click += (_, _) => _app.Core.RemoveTrackFromActiveLayout(TrackAxis.Row);
+            var eqAll = new WinForms.ToolStripMenuItem("Equalize All Tracks");
+            eqAll.Click += (_, _) => _app.Core.EqualizeActiveLayout();
+
+            adjustMenu.DropDownItems.Add(addCol);
+            adjustMenu.DropDownItems.Add(remCol);
+            adjustMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+            adjustMenu.DropDownItems.Add(addRow);
+            adjustMenu.DropDownItems.Add(remRow);
+            adjustMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+            adjustMenu.DropDownItems.Add(eqAll);
+            _menu.Items.Add(adjustMenu);
+        }
+
+        _menu.Items.Add(new WinForms.ToolStripSeparator());
+
+        // Snap Front Window submenu
+        var snapMenu = BuildSnapFrontWindowMenu(activeLayout, activeDisplay);
+        _menu.Items.Add(snapMenu);
+
+        var undoItem = new WinForms.ToolStripMenuItem("Undo Last Snap");
+        undoItem.Click += (_, _) => _app.Core.UndoLastSnap(showFeedback: true);
+        _menu.Items.Add(undoItem);
+
+        _menu.Items.Add(new WinForms.ToolStripSeparator());
+
+        // Feature toggles
+        var dragToggle = new WinForms.ToolStripMenuItem("Drag-to-Snap Overlay")
+        {
+            Checked = settings.EnableDragToSnap,
+        };
+        dragToggle.Click += (_, _) => _app.UpdateSettings(s => s with { EnableDragToSnap = !s.EnableDragToSnap });
+        _menu.Items.Add(dragToggle);
+
+        var linkedToggle = new WinForms.ToolStripMenuItem("Linked Window Resizing")
+        {
+            Checked = settings.EnableLinkedWindowResizing,
+            Enabled = !settings.LockGridLayout,
+        };
+        linkedToggle.Click += (_, _) => _app.UpdateSettings(s => s with { EnableLinkedWindowResizing = !s.EnableLinkedWindowResizing });
+        _menu.Items.Add(linkedToggle);
+
+        var lockToggle = new WinForms.ToolStripMenuItem("Lock Grid Layout")
+        {
+            Checked = settings.LockGridLayout,
+        };
+        lockToggle.Click += (_, _) => _app.Core.ToggleLockGridLayout(showFeedback: true);
+        _menu.Items.Add(lockToggle);
+
+        // Drag Trigger submenu
+        var triggerMenu = new WinForms.ToolStripMenuItem($"Drag Trigger: {settings.DragTrigger.DisplayName()}");
+        foreach (var trig in ModifierLabels.AllDragTriggers)
+        {
+            var t = trig;
+            var item = new WinForms.ToolStripMenuItem(t.DisplayName())
+            {
+                Checked = settings.DragTrigger == t,
+            };
+            item.Click += (_, _) => _app.UpdateSettings(s => s with { DragTrigger = t });
+            triggerMenu.DropDownItems.Add(item);
+        }
+        _menu.Items.Add(triggerMenu);
+
+        _menu.Items.Add(new WinForms.ToolStripSeparator());
+
+        // App actions
+        var updateItem = new WinForms.ToolStripMenuItem("Check for Updates…");
+        updateItem.Click += (_, _) => _ = _app.CheckForUpdatesInteractiveAsync(showDialogWhenUpToDate: true);
+        _menu.Items.Add(updateItem);
+
+        var aboutItem = new WinForms.ToolStripMenuItem("About TesserGrid");
+        aboutItem.Click += (_, _) => _app.OpenSettings(SettingsTab.About);
+        _menu.Items.Add(aboutItem);
+
+        var settingsItem = new WinForms.ToolStripMenuItem("Settings…");
+        settingsItem.Click += (_, _) => _app.OpenSettings(SettingsTab.General);
+        _menu.Items.Add(settingsItem);
+
+        _menu.Items.Add(new WinForms.ToolStripSeparator());
+
+        var quitItem = new WinForms.ToolStripMenuItem("Quit TesserGrid");
+        quitItem.Click += (_, _) => _app.QuitApplication();
+        _menu.Items.Add(quitItem);
+    }
+
+    private WinForms.ToolStripMenuItem BuildSnapFrontWindowMenu(GridLayout layout, DisplayInfo? display)
+    {
+        var snapMenu = new WinForms.ToolStripMenuItem("Snap Front Window");
+
+        var fullItem = new WinForms.ToolStripMenuItem("Full Grid");
+        fullItem.Click += (_, _) => _app.Core.SnapFrontWindowFullGrid(showFeedback: true);
+        snapMenu.DropDownItems.Add(fullItem);
+
+        if (layout.IsMosaic)
+        {
+            var bounds = display?.WorkArea ?? new GridRect(0, 0, 1920, 1080);
+            var tiles = FrameCalculator.ResolveTiles(layout, bounds);
+            if (tiles.Count > 0)
+            {
+                snapMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+                foreach (var tile in tiles)
+                {
+                    var target = tile.Target;
+                    var item = new WinForms.ToolStripMenuItem(tile.Label);
+                    item.Click += (_, _) => _app.Core.SnapFrontWindow(target, showFeedback: true);
+                    snapMenu.DropDownItems.Add(item);
+                }
+            }
+        }
+        else
+        {
+            // Quick Spans
+            if (layout.ColumnCount >= 2 || layout.RowCount >= 2)
+            {
+                var quickMenu = new WinForms.ToolStripMenuItem("Quick Spans");
+                if (layout.ColumnCount >= 2)
+                {
+                    var midCol = layout.ColumnCount / 2;
+                    var leftHalf = new WinForms.ToolStripMenuItem("Left Half");
+                    leftHalf.Click += (_, _) => _app.Core.SnapFrontWindow(
+                        new SnapTarget.Regular(new CellSpan(0, layout.RowCount - 1, 0, midCol - 1)), true);
+                    var rightHalf = new WinForms.ToolStripMenuItem("Right Half");
+                    rightHalf.Click += (_, _) => _app.Core.SnapFrontWindow(
+                        new SnapTarget.Regular(new CellSpan(0, layout.RowCount - 1, midCol, layout.ColumnCount - 1)), true);
+                    quickMenu.DropDownItems.Add(leftHalf);
+                    quickMenu.DropDownItems.Add(rightHalf);
+                }
+                if (layout.RowCount >= 2)
+                {
+                    var midRow = layout.RowCount / 2;
+                    var topHalf = new WinForms.ToolStripMenuItem("Top Half");
+                    topHalf.Click += (_, _) => _app.Core.SnapFrontWindow(
+                        new SnapTarget.Regular(new CellSpan(0, midRow - 1, 0, layout.ColumnCount - 1)), true);
+                    var bottomHalf = new WinForms.ToolStripMenuItem("Bottom Half");
+                    bottomHalf.Click += (_, _) => _app.Core.SnapFrontWindow(
+                        new SnapTarget.Regular(new CellSpan(midRow, layout.RowCount - 1, 0, layout.ColumnCount - 1)), true);
+                    quickMenu.DropDownItems.Add(topHalf);
+                    quickMenu.DropDownItems.Add(bottomHalf);
+                }
+                snapMenu.DropDownItems.Add(quickMenu);
+            }
+
+            // Per-row cell submenus
+            snapMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+            for (var r = 0; r < layout.RowCount; r++)
+            {
+                var rowMenu = new WinForms.ToolStripMenuItem($"Row {r + 1}");
+                for (var c = 0; c < layout.ColumnCount; c++)
+                {
+                    var span = CellSpan.Single(r, c);
+                    var cellItem = new WinForms.ToolStripMenuItem($"R{r + 1} · C{c + 1}");
+                    cellItem.Click += (_, _) => _app.Core.SnapFrontWindow(new SnapTarget.Regular(span), true);
+                    rowMenu.DropDownItems.Add(cellItem);
+                }
+                snapMenu.DropDownItems.Add(rowMenu);
+            }
+        }
+
+        // Move / Expand / Shrink
+        snapMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+
+        var moveMenu = new WinForms.ToolStripMenuItem("Move Window");
+        AddDirItem(moveMenu, "Left", () => _app.Core.MoveFrontWindow(GridDirection.Left, true));
+        AddDirItem(moveMenu, "Right", () => _app.Core.MoveFrontWindow(GridDirection.Right, true));
+        AddDirItem(moveMenu, "Up", () => _app.Core.MoveFrontWindow(GridDirection.Up, true));
+        AddDirItem(moveMenu, "Down", () => _app.Core.MoveFrontWindow(GridDirection.Down, true));
+        moveMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+        AddDirItem(moveMenu, "Next Display", () => _app.Core.MoveFrontWindowToAdjacentDisplay(1, true));
+        AddDirItem(moveMenu, "Previous Display", () => _app.Core.MoveFrontWindowToAdjacentDisplay(-1, true));
+        snapMenu.DropDownItems.Add(moveMenu);
+
+        var expandMenu = new WinForms.ToolStripMenuItem("Expand Span");
+        AddDirItem(expandMenu, "Left", () => _app.Core.ExpandFrontWindow(GridDirection.Left, true));
+        AddDirItem(expandMenu, "Right", () => _app.Core.ExpandFrontWindow(GridDirection.Right, true));
+        AddDirItem(expandMenu, "Up", () => _app.Core.ExpandFrontWindow(GridDirection.Up, true));
+        AddDirItem(expandMenu, "Down", () => _app.Core.ExpandFrontWindow(GridDirection.Down, true));
+        snapMenu.DropDownItems.Add(expandMenu);
+
+        var shrinkMenu = new WinForms.ToolStripMenuItem("Shrink Span");
+        AddDirItem(shrinkMenu, "From Right", () => _app.Core.ShrinkFrontWindow(GridDirection.Left, true));
+        AddDirItem(shrinkMenu, "From Left", () => _app.Core.ShrinkFrontWindow(GridDirection.Right, true));
+        AddDirItem(shrinkMenu, "From Bottom", () => _app.Core.ShrinkFrontWindow(GridDirection.Up, true));
+        AddDirItem(shrinkMenu, "From Top", () => _app.Core.ShrinkFrontWindow(GridDirection.Down, true));
+        snapMenu.DropDownItems.Add(shrinkMenu);
+
+        return snapMenu;
+    }
+
+    private static void AddDirItem(WinForms.ToolStripMenuItem parent, string label, Action onClick)
+    {
+        var item = new WinForms.ToolStripMenuItem(label);
+        item.Click += (_, _) => onClick();
+        parent.DropDownItems.Add(item);
+    }
+
+    private static Drawing.Icon LoadEmbeddedIcon()
+    {
+        try
+        {
+            var uri = new Uri("pack://application:,,,/Resources/tessergrid.ico", UriKind.Absolute);
+            var streamInfo = System.Windows.Application.GetResourceStream(uri);
+            if (streamInfo is not null)
+            {
+                using var stream = streamInfo.Stream;
+                return new Drawing.Icon(stream);
+            }
+        }
+        catch
+        {
+            // Fallback
+        }
+        return Drawing.SystemIcons.Application;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _notifyIcon.Visible = false;
+        _notifyIcon.Dispose();
+        _menu.Dispose();
+        _appIcon.Dispose();
+    }
+}

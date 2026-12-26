@@ -1,0 +1,131 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Windows Releases
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}"
+          } else {
+            $tag = "${{ github.ref_name }}"
+          }
+          $ver = $tag.TrimStart("v", "V")
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Building TesserGrid for Windows $tag (version $ver)"
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Restore & run unit tests
+        run: |
+          dotnet restore TesserGrid.sln
+          dotnet test tests/TesserGrid.Core.Tests/TesserGrid.Core.Tests.csproj -c Release --verbosity normal
+
+      - name: Publish win-x64 & win-arm64 portable archives
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $ver = "${{ steps.version.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+
+          foreach ($rid in @("win-x64", "win-arm64")) {
+            $outDir = "dist/$rid"
+            dotnet publish src/TesserGrid.App/TesserGrid.App.csproj `
+              -c Release `
+              -r $rid `
+              --self-contained true `
+              -p:PublishSingleFile=true `
+              -p:IncludeNativeLibrariesForSelfExtract=true `
+              -p:EnableCompressionInSingleFile=true `
+              -p:DebugType=none `
+              -p:DebugSymbols=false `
+              -p:Version=$ver `
+              -o $outDir
+
+            Copy-Item LICENSE "$outDir/LICENSE.txt"
+            Copy-Item README.md "$outDir/README.md"
+
+            $zipName = "TesserGrid-$tag-$rid.zip"
+            Compress-Archive -Path "$outDir/*" -DestinationPath "release-assets/$zipName" -Force
+          }
+
+          # Generate SHA256SUMS.txt
+          $lines = @()
+          Get-ChildItem release-assets -Filter "*.zip" | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines += "$hash  $($_.Name)"
+          }
+          $lines -join "`n" | Set-Content -Path "release-assets/SHA256SUMS.txt" -Encoding utf8NoBOM
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          $notesFile = "release-notes.md"
+          $content = Get-Content CHANGELOG.md -Raw
+          $pattern = "(?ms)^## \[$([regex]::Escape($ver))\].*?(?=^## \[|\z)"
+          $match = [regex]::Match($content, $pattern)
+          if ($match.Success) {
+            $match.Value.Trim() | Set-Content -Path $notesFile -Encoding utf8NoBOM
+          } else {
+            @"
+          ## TesserGrid for Windows ${{ steps.version.outputs.tag }}
+
+          Portable self-contained builds for Windows 10 & Windows 11 (`win-x64` and `win-arm64`).
+
+          ### Included Downloads
+          - **TesserGrid-${{ steps.version.outputs.tag }}-win-x64.zip** — Intel / AMD 64-bit Windows 10 & 11
+          - **TesserGrid-${{ steps.version.outputs.tag }}-win-arm64.zip** — ARM64 Windows 11
+          - **SHA256SUMS.txt** — SHA-256 verification checksums
+          "@ | Set-Content -Path $notesFile -Encoding utf8NoBOM
+          }
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $exists = $false
+          try {
+            gh release view $tag | Out-Null
+            $exists = $true
+          } catch {
+            $exists = $false
+          }
+
+          if ($exists) {
+            gh release upload $tag release-assets/* --clobber
+            gh release edit $tag --notes-file release-notes.md
+          } else {
+            gh release create $tag release-assets/* `
+              --title "TesserGrid for Windows $tag" `
+              --notes-file release-notes.md
+          }

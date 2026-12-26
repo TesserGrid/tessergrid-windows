@@ -1,0 +1,12 @@
+bin/
+obj/
+publish/
+*.user
+*.suo
+*.vs/
+.vs/
+*.zip
+*.exe
+*.pdb
+TestResults/
+.DS_Store

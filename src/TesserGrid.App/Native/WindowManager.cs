@@ -1,0 +1,255 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using TesserGrid.Core.Geometry;
+using TesserGrid.Core.Runtime;
+
+namespace TesserGrid.App.Native;
+
+internal sealed record RunningAppInfo(string AppId, string DisplayName);
+
+internal sealed class WindowManager
+{
+    private static readonly HashSet<string> IgnoredClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "Windows.UI.Core.CoreWindow",
+        "MultitaskingViewFrame",
+        "ForegroundStaging",
+        "ApplicationManager_DesktopShellWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+        "Xaml_WindowedPopupClass",
+    };
+
+    private readonly uint _ownPid = (uint)Environment.ProcessId;
+
+    public static string FormatWindowId(IntPtr hwnd) =>
+        hwnd.ToInt64().ToString(CultureInfo.InvariantCulture);
+
+    public static bool TryParseWindowId(string windowId, out IntPtr hwnd)
+    {
+        if (long.TryParse(windowId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var val) && val != 0)
+        {
+            hwnd = new IntPtr(val);
+            return true;
+        }
+        hwnd = IntPtr.Zero;
+        return false;
+    }
+
+    public ManagedWindowInfo? GetFocusedWindow()
+    {
+        var fg = Win32Interop.GetForegroundWindow();
+        if (fg == IntPtr.Zero) return null;
+        var root = Win32Interop.GetAncestor(fg, Win32Interop.GA_ROOT);
+        if (root != IntPtr.Zero) fg = root;
+        return InspectWindow(fg);
+    }
+
+    public ManagedWindowInfo? InspectWindow(IntPtr hwnd)
+    {
+        if (!IsManageableWindow(hwnd)) return null;
+        var frame = GetVisualWindowFrame(hwnd);
+        if (!frame.HasValue) return null;
+
+        var appId = GetProcessAppId(hwnd);
+        var title = Win32Interop.GetWindowTitle(hwnd);
+        var style = Win32Interop.GetWindowLongPtr(hwnd, Win32Interop.GWL_STYLE);
+        var isResizable = (style & Win32Interop.WS_THICKFRAME) != 0;
+
+        return new ManagedWindowInfo(
+            Id: FormatWindowId(hwnd),
+            AppId: appId,
+            Title: title,
+            Frame: frame.Value,
+            IsMovable: true,
+            IsResizable: isResizable);
+    }
+
+    public GridRect? GetWindowFrame(string windowId) =>
+        TryParseWindowId(windowId, out var hwnd) && Win32Interop.IsWindow(hwnd)
+            ? GetVisualWindowFrame(hwnd)
+            : null;
+
+    /// <summary>
+    /// Returns the visible DWM extended frame bounds (excluding Windows 10/11's invisible ~7px drop-shadow border).
+    /// </summary>
+    public GridRect? GetVisualWindowFrame(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !Win32Interop.IsWindow(hwnd)) return null;
+
+        if (Win32Interop.DwmGetWindowAttribute(
+                hwnd,
+                Win32Interop.DWMWA_EXTENDED_FRAME_BOUNDS,
+                out Win32Interop.RECT dwmRect,
+                Marshal.SizeOf<Win32Interop.RECT>()) == 0 &&
+            dwmRect.Width > 0 && dwmRect.Height > 0)
+        {
+            return new GridRect(dwmRect.Left, dwmRect.Top, dwmRect.Width, dwmRect.Height);
+        }
+
+        if (Win32Interop.GetWindowRect(hwnd, out var rect) && rect.Width > 0 && rect.Height > 0)
+        {
+            return new GridRect(rect.Left, rect.Top, rect.Width, rect.Height);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Moves and resizes a window so its visible DWM frame matches <paramref name="targetVisualFrame"/> precisely,
+    /// compensating for Windows 10/11 invisible drop-shadow borders and restoring maximized windows first.
+    /// </summary>
+    public bool SetWindowFrame(string windowId, GridRect targetVisualFrame, GridRect? constrainBounds = null)
+    {
+        if (!TryParseWindowId(windowId, out var hwnd) || !Win32Interop.IsWindow(hwnd)) return false;
+
+        if (Win32Interop.IsZoomed(hwnd) || Win32Interop.IsIconic(hwnd))
+        {
+            Win32Interop.ShowWindow(hwnd, Win32Interop.SW_RESTORE);
+        }
+
+        var desired = targetVisualFrame.Standardized();
+        if (constrainBounds.HasValue)
+        {
+            var b = constrainBounds.Value.Standardized();
+            var w = Math.Min(desired.Width, b.Width);
+            var h = Math.Min(desired.Height, b.Height);
+            var x = Math.Clamp(desired.X, b.X, Math.Max(b.X, b.MaxX - w));
+            var y = Math.Clamp(desired.Y, b.Y, Math.Max(b.Y, b.MaxY - h));
+            desired = new GridRect(x, y, Math.Max(1, w), Math.Max(1, h));
+        }
+
+        var (padLeft, padTop, padRight, padBottom) = GetInvisibleBorderOffsets(hwnd);
+        var setX = (int)Math.Round(desired.X - padLeft);
+        var setY = (int)Math.Round(desired.Y - padTop);
+        var setW = Math.Max(40, (int)Math.Round(desired.Width + padLeft + padRight));
+        var setH = Math.Max(40, (int)Math.Round(desired.Height + padTop + padBottom));
+
+        var ok = Win32Interop.SetWindowPos(
+            hwnd,
+            IntPtr.Zero,
+            setX,
+            setY,
+            setW,
+            setH,
+            Win32Interop.SWP_NOZORDER | Win32Interop.SWP_NOACTIVATE);
+
+        if (!ok) return false;
+
+        // Second pass for per-monitor DPI transitions (moving across monitors with different scale factors)
+        var after = GetVisualWindowFrame(hwnd);
+        if (after.HasValue && !after.Value.FramesAlign(desired, tolerance: 3))
+        {
+            var (padL2, padT2, padR2, padB2) = GetInvisibleBorderOffsets(hwnd);
+            Win32Interop.SetWindowPos(
+                hwnd,
+                IntPtr.Zero,
+                (int)Math.Round(desired.X - padL2),
+                (int)Math.Round(desired.Y - padT2),
+                Math.Max(40, (int)Math.Round(desired.Width + padL2 + padR2)),
+                Math.Max(40, (int)Math.Round(desired.Height + padT2 + padB2)),
+                Win32Interop.SWP_NOZORDER | Win32Interop.SWP_NOACTIVATE);
+        }
+
+        return true;
+    }
+
+    public IReadOnlyList<RunningAppInfo> GetRunningExternalApps()
+    {
+        var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        Win32Interop.EnumWindows((hwnd, _) =>
+        {
+            if (!IsManageableWindow(hwnd)) return true;
+            var appId = GetProcessAppId(hwnd);
+            if (string.IsNullOrWhiteSpace(appId)) return true;
+            if (!seen.ContainsKey(appId))
+            {
+                var displayName = Path.GetFileNameWithoutExtension(appId);
+                if (string.IsNullOrWhiteSpace(displayName)) displayName = appId;
+                seen[appId] = displayName;
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        return seen
+            .Select(kv => new RunningAppInfo(kv.Key, kv.Value))
+            .OrderBy(a => a.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public bool IsManageableWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !Win32Interop.IsWindow(hwnd)) return false;
+        if (hwnd == Win32Interop.GetShellWindow()) return false;
+        if (!Win32Interop.IsWindowVisible(hwnd) || Win32Interop.IsIconic(hwnd)) return false;
+
+        Win32Interop.GetWindowThreadProcessId(hwnd, out var pid);
+        if (pid == 0 || pid == _ownPid) return false;
+
+        var style = Win32Interop.GetWindowLongPtr(hwnd, Win32Interop.GWL_STYLE);
+        if ((style & Win32Interop.WS_CHILD) != 0 || (style & Win32Interop.WS_DISABLED) != 0) return false;
+
+        var exStyle = Win32Interop.GetWindowLongPtr(hwnd, Win32Interop.GWL_EXSTYLE);
+        if ((exStyle & Win32Interop.WS_EX_TOOLWINDOW) != 0) return false;
+
+        // Skip cloaked UWP/virtual-desktop-hidden windows
+        if (Win32Interop.DwmGetWindowAttribute(hwnd, Win32Interop.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 &&
+            cloaked != 0)
+        {
+            return false;
+        }
+
+        var className = Win32Interop.GetWindowClassName(hwnd);
+        if (IgnoredClasses.Contains(className)) return false;
+
+        return true;
+    }
+
+    private static (double Left, double Top, double Right, double Bottom) GetInvisibleBorderOffsets(IntPtr hwnd)
+    {
+        if (!Win32Interop.GetWindowRect(hwnd, out var winRect))
+        {
+            return (0, 0, 0, 0);
+        }
+        if (Win32Interop.DwmGetWindowAttribute(
+                hwnd,
+                Win32Interop.DWMWA_EXTENDED_FRAME_BOUNDS,
+                out Win32Interop.RECT dwmRect,
+                Marshal.SizeOf<Win32Interop.RECT>()) != 0)
+        {
+            return (0, 0, 0, 0);
+        }
+
+        var left = Math.Clamp(dwmRect.Left - winRect.Left, 0, 32);
+        var top = Math.Clamp(dwmRect.Top - winRect.Top, 0, 32);
+        var right = Math.Clamp(winRect.Right - dwmRect.Right, 0, 32);
+        var bottom = Math.Clamp(winRect.Bottom - dwmRect.Bottom, 0, 32);
+        return (left, top, right, bottom);
+    }
+
+    private static string GetProcessAppId(IntPtr hwnd)
+    {
+        Win32Interop.GetWindowThreadProcessId(hwnd, out var pid);
+        if (pid != 0)
+        {
+            try
+            {
+                using var proc = Process.GetProcessById((int)pid);
+                if (!string.IsNullOrWhiteSpace(proc.ProcessName))
+                {
+                    return proc.ProcessName + ".exe";
+                }
+            }
+            catch
+            {
+                // Elevated or protected process — fallback to window class name
+            }
+        }
+        return Win32Interop.GetWindowClassName(hwnd);
+    }
+}

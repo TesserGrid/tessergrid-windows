@@ -1,0 +1,176 @@
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+using TesserGrid.Core.Runtime;
+
+namespace TesserGrid.App.Native;
+
+internal sealed class VirtualDesktopManager
+{
+    private const string VirtualDesktopsRegPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
+    private const string FallbackDesktopId = "desktop-1";
+
+    [ComImport, Guid("AA509086-5CA9-4C25-8F95-589D3C07B48A")]
+    private class VirtualDesktopManagerCom { }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("A5CD92FF-29BE-454C-8D04-D82879FB3F1B")]
+    private interface IVirtualDesktopManager
+    {
+        [PreserveSig]
+        int IsWindowOnCurrentVirtualDesktop(IntPtr topLevelWindow, [MarshalAs(UnmanagedType.Bool)] out bool onCurrentDesktop);
+
+        [PreserveSig]
+        int GetWindowDesktopId(IntPtr topLevelWindow, out Guid desktopId);
+
+        [PreserveSig]
+        int MoveWindowToDesktop(IntPtr topLevelWindow, ref Guid desktopId);
+    }
+
+    private readonly IVirtualDesktopManager? _comManager;
+
+    public VirtualDesktopManager()
+    {
+        try
+        {
+            _comManager = (IVirtualDesktopManager)new VirtualDesktopManagerCom();
+        }
+        catch
+        {
+            _comManager = null;
+        }
+    }
+
+    public IReadOnlyList<WorkspaceInfo> GetWorkspaces()
+    {
+        var desktopGuids = ReadDesktopGuidsFromRegistry();
+        var currentGuid = TryGetCurrentDesktopGuid();
+
+        if (desktopGuids.Count == 0)
+        {
+            var id = currentGuid.HasValue ? FormatGuid(currentGuid.Value) : FallbackDesktopId;
+            return [new WorkspaceInfo(id, 1, "Desktop 1", IsCurrent: true)];
+        }
+
+        var result = new List<WorkspaceInfo>(desktopGuids.Count);
+        for (var i = 0; i < desktopGuids.Count; i++)
+        {
+            var g = desktopGuids[i];
+            var name = ReadDesktopName(g) ?? $"Desktop {i + 1}";
+            var isCurrent = currentGuid.HasValue ? g == currentGuid.Value : i == 0;
+            result.Add(new WorkspaceInfo(FormatGuid(g), i + 1, name, isCurrent));
+        }
+
+        if (!result.Any(w => w.IsCurrent) && result.Count > 0)
+        {
+            result[0] = result[0] with { IsCurrent = true };
+        }
+        return result;
+    }
+
+    public WorkspaceInfo? GetActiveWorkspace()
+    {
+        var all = GetWorkspaces();
+        return all.FirstOrDefault(w => w.IsCurrent) ?? all.FirstOrDefault();
+    }
+
+    public string? GetWindowWorkspaceId(IntPtr hwnd)
+    {
+        if (_comManager is null || hwnd == IntPtr.Zero) return null;
+        try
+        {
+            var hr = _comManager.GetWindowDesktopId(hwnd, out var guid);
+            if (hr == 0 && guid != Guid.Empty)
+            {
+                return FormatGuid(guid);
+            }
+        }
+        catch
+        {
+            // Ignore COM failures on shell/system windows
+        }
+        return null;
+    }
+
+    private Guid? TryGetCurrentDesktopGuid()
+    {
+        // First try the foreground window via official IVirtualDesktopManager COM API
+        if (_comManager is not null)
+        {
+            var fg = Win32Interop.GetForegroundWindow();
+            if (fg != IntPtr.Zero)
+            {
+                try
+                {
+                    if (_comManager.IsWindowOnCurrentVirtualDesktop(fg, out var onCurrent) == 0 &&
+                        onCurrent &&
+                        _comManager.GetWindowDesktopId(fg, out var guid) == 0 &&
+                        guid != Guid.Empty)
+                    {
+                        return guid;
+                    }
+                }
+                catch
+                {
+                    // Fall through to registry
+                }
+            }
+        }
+
+        // Fallback to Explorer's CurrentVirtualDesktop registry value (Windows 10/11)
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(VirtualDesktopsRegPath);
+            if (key?.GetValue("CurrentVirtualDesktop") is byte[] bytes && bytes.Length == 16)
+            {
+                var g = new Guid(bytes);
+                if (g != Guid.Empty) return g;
+            }
+        }
+        catch
+        {
+            // Ignore registry access issues
+        }
+
+        return null;
+    }
+
+    private static List<Guid> ReadDesktopGuidsFromRegistry()
+    {
+        var list = new List<Guid>();
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(VirtualDesktopsRegPath);
+            if (key?.GetValue("VirtualDesktopIDs") is byte[] bytes && bytes.Length >= 16)
+            {
+                var count = bytes.Length / 16;
+                for (var i = 0; i < count; i++)
+                {
+                    var slice = new byte[16];
+                    Array.Copy(bytes, i * 16, slice, 0, 16);
+                    var g = new Guid(slice);
+                    if (g != Guid.Empty) list.Add(g);
+                }
+            }
+        }
+        catch
+        {
+            // Fallback to single desktop
+        }
+        return list;
+    }
+
+    private static string? ReadDesktopName(Guid guid)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey($@"{VirtualDesktopsRegPath}\Desktops\{{{guid:D}}}");
+            var name = key?.GetValue("Name") as string;
+            return string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string FormatGuid(Guid guid) => guid.ToString("D").ToLowerInvariant();
+}
