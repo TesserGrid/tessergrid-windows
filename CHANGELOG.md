@@ -2,7 +2,7 @@
 
 All notable changes to TesserGrid for Windows will be documented in this file.
 
-## [Unreleased]
+## [0.1.0] - 2026-12-25
 
 ### Added
 - Initial native Windows 10 & 11 port (C# / .NET 8 WPF + Win32 P/Invoke) at full feature parity with TesserGrid for macOS v0.1.6:
