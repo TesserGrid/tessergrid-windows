@@ -8,7 +8,7 @@
         MinHeight="560"
         WindowStartupLocation="CenterScreen">
     <Grid x:Name="RootGrid" Margin="14">
-        <TabControl x:Name="MainTabs">
+        <TabControl x:Name="MainTabs" SelectionChanged="OnMainTabsSelectionChanged">
             <!-- GENERAL TAB -->
             <TabItem Header="General">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14">
@@ -27,7 +27,7 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="Activation Key:" VerticalAlignment="Center" />
-                            <ComboBox x:Name="DragTriggerCombo" Grid.Column="1" Width="260" HorizontalAlignment="Left" SelectionChanged="OnGeneralComboChanged" />
+                            <ComboBox x:Name="DragTriggerCombo" Grid.Column="1" Width="260" HorizontalAlignment="Left" AutomationProperties.Name="Drag-to-Snap Activation Key" SelectionChanged="OnGeneralComboChanged" />
                         </Grid>
 
                         <Grid Margin="0,0,0,10">
@@ -36,7 +36,7 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="Sweep-Span Key:" VerticalAlignment="Center" />
-                            <ComboBox x:Name="SweepModifierCombo" Grid.Column="1" Width="260" HorizontalAlignment="Left" SelectionChanged="OnGeneralComboChanged" />
+                            <ComboBox x:Name="SweepModifierCombo" Grid.Column="1" Width="260" HorizontalAlignment="Left" AutomationProperties.Name="Sweep-Span Key" SelectionChanged="OnGeneralComboChanged" />
                         </Grid>
 
                         <CheckBox x:Name="AutoSpanCheck"
@@ -59,6 +59,7 @@
                                     TickFrequency="2"
                                     IsSnapToTickEnabled="True"
                                     VerticalAlignment="Center"
+                                    AutomationProperties.Name="Divider Sensitivity in pixels"
                                     ValueChanged="OnDividerThresholdChanged" />
                             <TextBlock x:Name="DividerThresholdText" Grid.Column="2" Text="24 px" VerticalAlignment="Center" Margin="10,0,0,0" />
                         </Grid>
@@ -119,7 +120,7 @@
                             <Button x:Name="ResetOptionsBtn"
                                     Content="Reset Options…"
                                     Padding="12,5"
-                                    Foreground="#FFDC2626"
+                                    Foreground="#FFB91C1C"
                                     Click="OnResetOptionsClick" />
                             <TextBlock Text="Restores General settings, Shortcuts, and Excluded Apps to defaults (keeps your grid layouts)."
                                        FontSize="11.5"
@@ -177,7 +178,7 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="Monitor:" VerticalAlignment="Center" />
-                            <ComboBox x:Name="GridMonitorCombo" Grid.Column="1" Width="320" HorizontalAlignment="Left" SelectionChanged="OnGridMonitorChanged" />
+                            <ComboBox x:Name="GridMonitorCombo" Grid.Column="1" Width="320" HorizontalAlignment="Left" AutomationProperties.Name="Monitor" SelectionChanged="OnGridMonitorChanged" />
                         </Grid>
 
                         <Grid Margin="0,0,0,10">
@@ -186,7 +187,7 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="Virtual Desktop:" VerticalAlignment="Center" />
-                            <ComboBox x:Name="GridWorkspaceCombo" Grid.Column="1" Width="320" HorizontalAlignment="Left" SelectionChanged="OnGridWorkspaceChanged" />
+                            <ComboBox x:Name="GridWorkspaceCombo" Grid.Column="1" Width="320" HorizontalAlignment="Left" AutomationProperties.Name="Virtual Desktop" SelectionChanged="OnGridWorkspaceChanged" />
                         </Grid>
 
                         <Grid Margin="0,0,0,10">
@@ -195,7 +196,7 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="Assigned Grid:" VerticalAlignment="Center" />
-                            <ComboBox x:Name="GridLayoutCombo" Grid.Column="1" Width="320" HorizontalAlignment="Left" SelectionChanged="OnGridLayoutChanged" />
+                            <ComboBox x:Name="GridLayoutCombo" Grid.Column="1" Width="320" HorizontalAlignment="Left" AutomationProperties.Name="Assigned Grid" SelectionChanged="OnGridLayoutChanged" />
                         </Grid>
 
                         <StackPanel Orientation="Horizontal" Margin="150,0,0,14">
@@ -242,7 +243,7 @@
                                 <ColumnDefinition Width="60" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="Window Gap:" VerticalAlignment="Center" />
-                            <Slider x:Name="SettingsGapSlider" Grid.Column="1" Minimum="0" Maximum="48" TickFrequency="2" IsSnapToTickEnabled="True" ValueChanged="OnSettingsGapChanged" />
+                            <Slider x:Name="SettingsGapSlider" Grid.Column="1" Minimum="0" Maximum="48" TickFrequency="2" IsSnapToTickEnabled="True" AutomationProperties.Name="Window Gap in pixels" ValueChanged="OnSettingsGapChanged" />
                             <TextBlock x:Name="SettingsGapText" Grid.Column="2" Text="8 px" VerticalAlignment="Center" Margin="10,0,0,0" />
                         </Grid>
 
@@ -253,7 +254,7 @@
                                 <ColumnDefinition Width="60" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="Screen Margin:" VerticalAlignment="Center" />
-                            <Slider x:Name="SettingsMarginSlider" Grid.Column="1" Minimum="0" Maximum="48" TickFrequency="2" IsSnapToTickEnabled="True" ValueChanged="OnSettingsMarginChanged" />
+                            <Slider x:Name="SettingsMarginSlider" Grid.Column="1" Minimum="0" Maximum="48" TickFrequency="2" IsSnapToTickEnabled="True" AutomationProperties.Name="Screen Margin in pixels" ValueChanged="OnSettingsMarginChanged" />
                             <TextBlock x:Name="SettingsMarginText" Grid.Column="2" Text="8 px" VerticalAlignment="Center" Margin="10,0,0,0" />
                         </Grid>
 
@@ -268,7 +269,7 @@
                         <StackPanel Orientation="Horizontal">
                             <Button Content="Export Layouts…" Padding="12,5" Margin="0,0,8,0" Click="OnExportLayoutsClick" />
                             <Button Content="Import Layouts…" Padding="12,5" Margin="0,0,18,0" Click="OnImportLayoutsClick" />
-                            <Button Content="Reset All Grids…" Padding="12,5" Foreground="#FFDC2626" Click="OnResetAllGridsClick" />
+                            <Button Content="Reset All Grids…" Padding="12,5" Foreground="#FFB91C1C" Click="OnResetAllGridsClick" />
                         </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
@@ -354,7 +355,7 @@
                                    Margin="0,0,0,12" />
 
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                            <ComboBox x:Name="RunningAppsCombo" Width="280" Margin="0,0,8,0" />
+                            <ComboBox x:Name="RunningAppsCombo" Width="280" Margin="0,0,8,0" AutomationProperties.Name="Running applications" />
                             <Button Content="Add Running App" Padding="12,4" Margin="0,0,8,0" Click="OnAddRunningAppClick" />
                             <Button Content="Refresh" Padding="10,4" Click="OnRefreshRunningAppsClick" />
                         </StackPanel>
@@ -365,6 +366,8 @@
                                      Height="26"
                                      VerticalContentAlignment="Center"
                                      Margin="0,0,8,0"
+                                     AutomationProperties.Name="Process executable or window class name to exclude"
+                                     KeyDown="OnManualAppKeyDown"
                                      ToolTip="Enter a process executable name (e.g. notepad.exe) or Win32 window class name" />
                             <Button Content="Add Process / Class" Padding="12,4" Click="OnAddManualAppClick" />
                         </StackPanel>

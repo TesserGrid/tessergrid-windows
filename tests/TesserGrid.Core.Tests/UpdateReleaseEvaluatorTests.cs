@@ -27,6 +27,11 @@ public sealed class UpdateReleaseEvaluatorTests
               "browser_download_url": "https://github.com/TesserGrid/tessergrid-windows/releases/download/v0.3.0/TesserGrid-v0.3.0-win-arm64.zip",
               "size": 29360128,
               "digest": "sha256:{{validSha}}"
+            },
+            {
+              "name": "SHA256SUMS.txt",
+              "browser_download_url": "https://github.com/TesserGrid/tessergrid-windows/releases/download/v0.3.0/SHA256SUMS.txt",
+              "size": 240
             }
           ]
         }
@@ -36,12 +41,38 @@ public sealed class UpdateReleaseEvaluatorTests
         Assert.NotNull(x64.AvailableRelease);
         Assert.True(x64.AvailableRelease!.CanInstallDirectly);
         Assert.EndsWith("-win-x64.zip", x64.AvailableRelease.DownloadUrl);
+        Assert.Equal("TesserGrid-v0.3.0-win-x64.zip", x64.AvailableRelease.AssetName);
         Assert.Equal(validSha, x64.AvailableRelease.ExpectedSha256);
+        Assert.EndsWith("/SHA256SUMS.txt", x64.AvailableRelease.Sha256SumsUrl);
         Assert.Equal(31457280, x64.AvailableRelease.AssetSizeBytes);
 
         var arm64 = UpdateReleaseEvaluator.EvaluateWindowsReleaseJson(json, "0.2.0", isArm64: true);
         Assert.NotNull(arm64.AvailableRelease);
         Assert.EndsWith("-win-arm64.zip", arm64.AvailableRelease!.DownloadUrl);
+
+        // Opposite-architecture ZIP must NOT be used as fallback
+        const string x64OnlyJson = """
+        {
+          "tag_name": "v0.3.0",
+          "html_url": "https://github.com/TesserGrid/tessergrid-windows/releases/tag/v0.3.0",
+          "draft": false,
+          "assets": [
+            {
+              "name": "TesserGrid-v0.3.0-win-x64.zip",
+              "browser_download_url": "https://github.com/TesserGrid/tessergrid-windows/releases/download/v0.3.0/TesserGrid-v0.3.0-win-x64.zip"
+            }
+          ]
+        }
+        """;
+        var arm64Missing = UpdateReleaseEvaluator.EvaluateWindowsReleaseJson(x64OnlyJson, "0.2.0", isArm64: true);
+        Assert.NotNull(arm64Missing.AvailableRelease);
+        Assert.False(arm64Missing.AvailableRelease!.CanInstallDirectly);
+        Assert.Null(arm64Missing.AvailableRelease.DownloadUrl);
+
+        // SHA256SUMS.txt parsing
+        var sums = $"{validSha}  TesserGrid-v0.3.0-win-x64.zip\n";
+        Assert.Equal(validSha, UpdateReleaseEvaluator.ParseSha256SumsText(sums, "TesserGrid-v0.3.0-win-x64.zip"));
+        Assert.Null(UpdateReleaseEvaluator.ParseSha256SumsText(sums, "other.zip"));
 
         // Same version -> UpToDate
         var upToDate = UpdateReleaseEvaluator.EvaluateWindowsReleaseJson(json, "0.3.0", isArm64: false);

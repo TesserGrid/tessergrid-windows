@@ -40,9 +40,11 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
     private GridEditorWindow? _editorWindow;
     private SettingsWindow? _settingsWindow;
     private UpdateProgressWindow? _updateProgressWindow;
+    private int _deferNotifyDepth;
     private bool _disposed;
 
     public TesserGridController Core { get; }
+    internal Dispatcher Dispatcher => _dispatcher;
     public UpdateChecker UpdateChecker => _updateChecker;
     public IReadOnlySet<ShortcutAction> FailedShortcutActions => _hotkeyManager.FailedActions;
     public IReadOnlySet<string> FailedWorkspaceShortcutIds => _hotkeyManager.FailedWorkspaceIds;
@@ -117,7 +119,31 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
         {
             Debug.WriteLine($"[TesserGrid] Failed to persist state: {ex.Message}");
         }
-        NotifyStateChanged();
+        if (_deferNotifyDepth == 0)
+        {
+            NotifyStateChanged();
+        }
+    }
+
+    private void RunBatchMutation(Action mutation, bool reRegisterHotkeys = false)
+    {
+        _deferNotifyDepth++;
+        try
+        {
+            mutation();
+            if (reRegisterHotkeys)
+            {
+                RegisterAllHotkeys();
+            }
+        }
+        finally
+        {
+            _deferNotifyDepth--;
+        }
+        if (_deferNotifyDepth == 0)
+        {
+            NotifyStateChanged();
+        }
     }
 
     public void ShowDragOverlay(OverlayState overlay)
@@ -219,37 +245,36 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
             StartupManager.SetLaunchAtLogin(next.LaunchAtLogin);
         }
 
-        Core.ReplaceState(Core.State with { Settings = next }, persist: true);
-        RegisterAllHotkeys();
-        NotifyStateChanged();
+        var shortcutsChanged = prev.Shortcuts.Count != next.Shortcuts.Count ||
+                               prev.Shortcuts.Any(kv => !next.Shortcuts.TryGetValue(kv.Key, out var b) || !ShortcutBinding.BindingsEqual(kv.Value, b));
+        RunBatchMutation(
+            () => Core.ReplaceState(Core.State with { Settings = next }, persist: true),
+            reRegisterHotkeys: shortcutsChanged);
     }
 
     public void SetShortcut(ShortcutAction action, ShortcutBinding? binding)
     {
-        Core.SetShortcut(action, binding);
-        RegisterAllHotkeys();
-        NotifyStateChanged();
+        RunBatchMutation(() => Core.SetShortcut(action, binding), reRegisterHotkeys: true);
     }
 
     public void ResetShortcutsToDefaults()
     {
-        var defaults = ShortcutCatalog.DefaultWindowsShortcuts();
-        var next = Core.State with { Settings = Core.State.Settings with { Shortcuts = defaults } };
-        foreach (var (action, binding) in defaults)
+        RunBatchMutation(() =>
         {
-            next = next.RemoveDuplicateShortcuts(binding, excludingAction: action);
-        }
-        Core.ReplaceState(next, persist: true);
-        RegisterAllHotkeys();
-        NotifyStateChanged();
+            var defaults = ShortcutCatalog.DefaultWindowsShortcuts();
+            var next = Core.State with { Settings = Core.State.Settings with { Shortcuts = defaults } };
+            foreach (var (action, binding) in defaults)
+            {
+                next = next.RemoveDuplicateShortcuts(binding, excludingAction: action);
+            }
+            Core.ReplaceState(next, persist: true);
+        }, reRegisterHotkeys: true);
     }
 
     public void ResetAllSettingsToDefaults()
     {
         StartupManager.SetLaunchAtLogin(false);
-        Core.ResetAllSettingsToDefaults();
-        RegisterAllHotkeys();
-        NotifyStateChanged();
+        RunBatchMutation(() => Core.ResetAllSettingsToDefaults(), reRegisterHotkeys: true);
     }
 
     // Hybrid App Workspaces & Desktop Names / Shortcuts
@@ -259,17 +284,14 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
     public string? MenuBarWorkspaceLabel() =>
         Core.MenuBarWorkspaceLabel();
 
-    public void SetCustomSpaceName(string spaceId, string? name)
+    public bool SetCustomSpaceName(string spaceId, string? name)
     {
-        Core.SetCustomSpaceName(spaceId, name);
-        NotifyStateChanged();
+        return Core.SetCustomSpaceName(spaceId, name);
     }
 
     public void SetSpaceShortcut(string spaceId, ShortcutBinding? binding)
     {
-        Core.SetSpaceShortcut(spaceId, binding);
-        RegisterAllHotkeys();
-        NotifyStateChanged();
+        RunBatchMutation(() => Core.SetSpaceShortcut(spaceId, binding), reRegisterHotkeys: true);
     }
 
     public LogicalWorkspace CreateLogicalWorkspace(
@@ -280,37 +302,53 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
         bool hideOtherApps = true,
         ShortcutBinding? shortcut = null)
     {
-        var created = Core.CreateLogicalWorkspace(
-            name,
-            symbolName,
-            layoutId,
-            assignedAppIdentifiers,
-            hideOtherApps,
-            shortcut);
-        RegisterAllHotkeys();
-        NotifyStateChanged();
+        LogicalWorkspace created = null!;
+        RunBatchMutation(() =>
+        {
+            created = Core.CreateLogicalWorkspace(
+                name,
+                symbolName,
+                layoutId,
+                assignedAppIdentifiers,
+                hideOtherApps,
+                shortcut);
+        }, reRegisterHotkeys: shortcut is not null);
         return created;
     }
 
     public void UpdateLogicalWorkspace(LogicalWorkspace workspace)
     {
-        Core.UpdateLogicalWorkspace(workspace);
-        RegisterAllHotkeys();
-        NotifyStateChanged();
+        var prev = Core.State.LogicalWorkspaces.FirstOrDefault(w => string.Equals(w.Id, workspace.Id, StringComparison.Ordinal));
+        var shortcutChanged = prev is null ||
+                              (prev.Shortcut is null) != (workspace.Shortcut is null) ||
+                              (prev.Shortcut is not null && workspace.Shortcut is not null &&
+                               !ShortcutBinding.BindingsEqual(prev.Shortcut, workspace.Shortcut));
+        RunBatchMutation(() => Core.UpdateLogicalWorkspace(workspace), reRegisterHotkeys: shortcutChanged);
     }
 
     public void SetLogicalWorkspaceShortcut(string workspaceId, ShortcutBinding? binding)
     {
-        Core.SetLogicalWorkspaceShortcut(workspaceId, binding);
-        RegisterAllHotkeys();
-        NotifyStateChanged();
+        RunBatchMutation(() => Core.SetLogicalWorkspaceShortcut(workspaceId, binding), reRegisterHotkeys: true);
     }
 
     public void DeleteLogicalWorkspace(string workspaceId)
     {
-        if (Core.DeleteLogicalWorkspace(workspaceId))
+        var deleted = false;
+        _deferNotifyDepth++;
+        try
         {
-            RegisterAllHotkeys();
+            deleted = Core.DeleteLogicalWorkspace(workspaceId);
+            if (deleted)
+            {
+                RegisterAllHotkeys();
+            }
+        }
+        finally
+        {
+            _deferNotifyDepth--;
+        }
+        if (deleted && _deferNotifyDepth == 0)
+        {
             NotifyStateChanged();
         }
     }
@@ -318,21 +356,16 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
     public void ClearActiveLogicalWorkspace()
     {
         Core.ClearActiveLogicalWorkspace();
-        NotifyStateChanged();
     }
 
     public void ActivateLogicalWorkspace(string workspaceId, bool showFeedback = true)
     {
-        if (Core.ActivateLogicalWorkspace(workspaceId, showFeedback))
-        {
-            NotifyStateChanged();
-        }
+        RunBatchMutation(() => Core.ActivateLogicalWorkspace(workspaceId, showFeedback));
     }
 
     public void SwitchToDesktopWorkspace(string spaceId, bool showFeedback = true)
     {
-        Core.SwitchToDesktopWorkspace(spaceId, showFeedback);
-        NotifyStateChanged();
+        RunBatchMutation(() => Core.SwitchToDesktopWorkspace(spaceId, showFeedback));
     }
 
     private void RegisterAllHotkeys()
@@ -392,10 +425,13 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
     public void ClearUnusedWorkspaceOverrides()
     {
         var known = new HashSet<string>(GetWorkspaces().Select(w => w.Id), StringComparer.Ordinal);
+        var prevSpaceShortcutCount = Core.State.SpaceShortcuts.Count;
         var (next, removed) = Core.State.PruneWorkspaceAssignments(known);
         if (removed > 0)
         {
-            Core.ReplaceState(next, persist: true);
+            RunBatchMutation(
+                () => Core.ReplaceState(next, persist: true),
+                reRegisterHotkeys: next.SpaceShortcuts.Count != prevSpaceShortcutCount);
         }
     }
 
@@ -420,102 +456,130 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
 
     public async Task CheckForUpdatesInteractiveAsync(bool showDialogWhenUpToDate)
     {
+        if (_disposed) return;
         var result = await _updateChecker.CheckForUpdatesAsync();
-        await _dispatcher.InvokeAsync(() =>
+        if (_disposed || _dispatcher.HasShutdownStarted) return;
+        try
         {
-            switch (result)
+            await _dispatcher.InvokeAsync(() =>
             {
-                case UpdateCheckState.Available avail when avail.CanInstallDirectly && UpdateChecker.CanInstallInPlace:
-                    var installAnswer = MessageBox.Show(
-                        $"TesserGrid {avail.TagName} is available (you are running v{UpdateChecker.CurrentVersionString}).\n\nClick Yes to Install & Relaunch automatically, No to open GitHub Releases, or Cancel for later.",
-                        "Update Available",
-                        MessageBoxButton.YesNoCancel,
-                        MessageBoxImage.Information);
-                    if (installAnswer == MessageBoxResult.Yes)
-                    {
-                        _ = InstallAvailableUpdateAsync(avail, showErrorDialog: true);
-                    }
-                    else if (installAnswer == MessageBoxResult.No)
-                    {
-                        OpenUrl(avail.ReleaseUrl);
-                    }
-                    break;
-                case UpdateCheckState.Available avail:
-                    var answer = MessageBox.Show(
-                        $"TesserGrid {avail.TagName} is available (you are running v{UpdateChecker.CurrentVersionString}).\n\nOpen the GitHub Releases page to download it?",
-                        "Update Available",
-                        MessageBoxButton.YesNo,
-                        MessageBoxImage.Information);
-                    if (answer == MessageBoxResult.Yes)
-                    {
-                        OpenUrl(avail.ReleaseUrl);
-                    }
-                    break;
-                case UpdateCheckState.UpToDate upToDate when showDialogWhenUpToDate:
-                    MessageBox.Show(
-                        $"You’re up to date! TesserGrid v{upToDate.CurrentVersion} is the latest version.",
-                        "TesserGrid Updates",
-                        MessageBoxButton.OK,
-                        MessageBoxImage.Information);
-                    break;
-                case UpdateCheckState.Failed failed when showDialogWhenUpToDate:
-                    MessageBox.Show(
-                        failed.Message,
-                        "Update Check Failed",
-                        MessageBoxButton.OK,
-                        MessageBoxImage.Warning);
-                    break;
-            }
-        });
+                if (_disposed) return;
+                switch (result)
+                {
+                    case UpdateCheckState.Available avail when avail.CanInstallDirectly && UpdateChecker.CanInstallInPlace:
+                        var installAnswer = MessageBox.Show(
+                            $"TesserGrid {avail.TagName} is available (you are running v{UpdateChecker.CurrentVersionString}).\n\nClick Yes to Install & Relaunch automatically, No to open GitHub Releases, or Cancel for later.",
+                            "Update Available",
+                            MessageBoxButton.YesNoCancel,
+                            MessageBoxImage.Information);
+                        if (installAnswer == MessageBoxResult.Yes)
+                        {
+                            _ = InstallAvailableUpdateAsync(avail, showErrorDialog: true);
+                        }
+                        else if (installAnswer == MessageBoxResult.No)
+                        {
+                            OpenUrl(avail.ReleaseUrl);
+                        }
+                        break;
+                    case UpdateCheckState.Available avail:
+                        var answer = MessageBox.Show(
+                            $"TesserGrid {avail.TagName} is available (you are running v{UpdateChecker.CurrentVersionString}).\n\nOpen the GitHub Releases page to download it?",
+                            "Update Available",
+                            MessageBoxButton.YesNo,
+                            MessageBoxImage.Information);
+                        if (answer == MessageBoxResult.Yes)
+                        {
+                            OpenUrl(avail.ReleaseUrl);
+                        }
+                        break;
+                    case UpdateCheckState.UpToDate upToDate when showDialogWhenUpToDate:
+                        MessageBox.Show(
+                            $"You’re up to date! TesserGrid v{upToDate.CurrentVersion} is the latest version.",
+                            "TesserGrid Updates",
+                            MessageBoxButton.OK,
+                            MessageBoxImage.Information);
+                        break;
+                    case UpdateCheckState.Failed failed when showDialogWhenUpToDate:
+                        MessageBox.Show(
+                            failed.Message,
+                            "Update Check Failed",
+                            MessageBoxButton.OK,
+                            MessageBoxImage.Warning);
+                        break;
+                }
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            // Dispatcher shutting down
+        }
     }
 
     public async Task InstallAvailableUpdateAsync(
         UpdateCheckState.Available? release = null,
         bool showErrorDialog = true)
     {
+        if (_disposed) return;
         var target = release ?? _updateChecker.AvailableRelease;
         if (target is null || _updateChecker.IsBusy) return;
 
-        await _dispatcher.InvokeAsync(() =>
+        using var installCts = new CancellationTokenSource();
+        try
         {
-            if (_updateProgressWindow is not null)
+            if (_disposed || _dispatcher.HasShutdownStarted) return;
+            await _dispatcher.InvokeAsync(() =>
             {
-                _updateProgressWindow.Activate();
-                return;
-            }
-            _updateProgressWindow = new UpdateProgressWindow(_updateChecker, target.TagName);
-            _updateProgressWindow.Closed += (_, _) => _updateProgressWindow = null;
-            _updateProgressWindow.Show();
-            _updateProgressWindow.Activate();
-        });
-
-        var ok = await _updateChecker.InstallUpdateAsync(target);
-        await _dispatcher.InvokeAsync(() =>
-        {
-            if (ok)
-            {
-                _updateProgressWindow?.AllowCloseAndClose();
-                QuitApplication();
-                return;
-            }
-
-            _updateProgressWindow?.AllowCloseAndClose();
-            if (showErrorDialog)
-            {
-                var message = _updateChecker.State is UpdateCheckState.Failed f
-                    ? f.Message
-                    : "Could not install update.";
-                var openPage = MessageBox.Show(
-                    $"{message}\n\nOpen the GitHub Releases page to download manually?",
-                    "Could Not Install Update",
-                    MessageBoxButton.YesNo,
-                    MessageBoxImage.Warning);
-                if (openPage == MessageBoxResult.Yes)
+                if (_disposed) return;
+                if (_updateProgressWindow is not null)
                 {
-                    OpenUrl(target.ReleaseUrl);
+                    _updateProgressWindow.Activate();
+                    return;
                 }
-            }
-        });
+                _updateProgressWindow = new UpdateProgressWindow(_updateChecker, target.TagName, () => installCts.Cancel());
+                _updateProgressWindow.Closed += (_, _) => _updateProgressWindow = null;
+                _updateProgressWindow.Show();
+                _updateProgressWindow.Activate();
+            });
+
+            var ok = await _updateChecker.InstallUpdateAsync(target, installCts.Token);
+            if (_disposed || _dispatcher.HasShutdownStarted) return;
+
+            await _dispatcher.InvokeAsync(() =>
+            {
+                if (_disposed) return;
+                if (ok)
+                {
+                    _updateProgressWindow?.AllowCloseAndClose();
+                    QuitApplication();
+                    return;
+                }
+
+                _updateProgressWindow?.AllowCloseAndClose();
+                if (installCts.IsCancellationRequested)
+                {
+                    return;
+                }
+                if (showErrorDialog)
+                {
+                    var message = _updateChecker.State is UpdateCheckState.Failed f
+                        ? f.Message
+                        : "Could not install update.";
+                    var openPage = MessageBox.Show(
+                        $"{message}\n\nOpen the GitHub Releases page to download manually?",
+                        "Could Not Install Update",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning);
+                    if (openPage == MessageBoxResult.Yes)
+                    {
+                        OpenUrl(target.ReleaseUrl);
+                    }
+                }
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled or dispatcher shutting down
+        }
     }
 
     public static void OpenUrl(string url)

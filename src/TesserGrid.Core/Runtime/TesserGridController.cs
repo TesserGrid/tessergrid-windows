@@ -225,12 +225,13 @@ public sealed class TesserGridController
         return labels.Count > 0 ? string.Join(" · ", labels) : ActiveWorkspaceDisplayName();
     }
 
-    public void SetCustomSpaceName(string spaceId, string? name)
+    public bool SetCustomSpaceName(string spaceId, string? name)
     {
         var next = _state.SetCustomSpaceName(spaceId, name);
-        if (ReferenceEquals(next, _state)) return;
+        if (ReferenceEquals(next, _state)) return false;
         _state = next;
         _adapter.PersistState(_state);
+        return true;
     }
 
     public void SetSpaceShortcut(string spaceId, ShortcutBinding? binding)
@@ -381,12 +382,6 @@ public sealed class TesserGridController
 
     public bool SwitchToDesktopWorkspace(string spaceId, bool showFeedback = true)
     {
-        if (_state.ActiveLogicalWorkspaceId is not null)
-        {
-            _state = _state.SetActiveLogicalWorkspace(null);
-            _adapter.PersistState(_state);
-        }
-
         var targetDisplay = ResolveActiveDisplay();
         var activeWs = _adapter.GetActiveWorkspace(targetDisplay?.Id);
         var allWs = _adapter.GetWorkspaces(targetDisplay?.Id);
@@ -395,6 +390,11 @@ public sealed class TesserGridController
 
         if (string.Equals(activeWs?.Id, spaceId, StringComparison.Ordinal))
         {
+            if (_state.ActiveLogicalWorkspaceId is not null)
+            {
+                _state = _state.SetActiveLogicalWorkspace(null);
+                _adapter.PersistState(_state);
+            }
             if (showFeedback && targetDisplay is not null)
             {
                 var title = targetWs is not null
@@ -406,7 +406,15 @@ public sealed class TesserGridController
         }
 
         var switched = _adapter.SwitchToWorkspace(spaceId);
-        if (switched && showFeedback && targetDisplay is not null)
+        if (!switched) return false;
+
+        if (_state.ActiveLogicalWorkspaceId is not null)
+        {
+            _state = _state.SetActiveLogicalWorkspace(null);
+            _adapter.PersistState(_state);
+        }
+
+        if (showFeedback && targetDisplay is not null)
         {
             var title = targetWs is not null
                 ? DisplayNameForWorkspace(targetWs)
@@ -414,7 +422,7 @@ public sealed class TesserGridController
             var layout = _state.ResolveLayoutForWorkspace(targetDisplay.Id, spaceId);
             _adapter.FlashToast(targetDisplay, title, layout.Name);
         }
-        return switched;
+        return true;
     }
 
     public void SetGridEditorOpen(bool open) => IsGridEditorOpen = open;

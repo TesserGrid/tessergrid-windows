@@ -379,6 +379,20 @@ public sealed record WorkspaceState
                 count++;
             }
         }
+        foreach (var spaceId in SpaceNames.Keys)
+        {
+            if (!knownSpaceIds.Contains(spaceId))
+            {
+                count++;
+            }
+        }
+        foreach (var spaceId in SpaceShortcuts.Keys)
+        {
+            if (!knownSpaceIds.Contains(spaceId))
+            {
+                count++;
+            }
+        }
         return count;
     }
 
@@ -386,7 +400,7 @@ public sealed record WorkspaceState
     {
         if (keepingSpaceIds.Count == 0) return (this, 0);
         var next = new Dictionary<string, string>(StringComparer.Ordinal);
-        var removed = 0;
+        var removedAssignments = 0;
         foreach (var (key, layoutId) in WorkspaceAssignments)
         {
             var spaceId = ExtractSpaceIdFromWorkspaceKey(key);
@@ -396,7 +410,7 @@ public sealed record WorkspaceState
             }
             else
             {
-                removed++;
+                removedAssignments++;
             }
         }
 
@@ -416,14 +430,14 @@ public sealed record WorkspaceState
             else prunedShortcuts++;
         }
 
-        var changed = removed > 0 || prunedNames > 0 || prunedShortcuts > 0;
-        return changed
+        var totalRemoved = removedAssignments + prunedNames + prunedShortcuts;
+        return totalRemoved > 0
             ? (this with
             {
                 WorkspaceAssignments = next,
                 SpaceNames = nextSpaceNames,
                 SpaceShortcuts = nextSpaceShortcuts,
-            }, removed)
+            }, totalRemoved)
             : (this, 0);
     }
 

@@ -162,11 +162,12 @@ internal sealed class WindowManager
     public IReadOnlyList<RunningAppInfo> GetRunningExternalApps()
     {
         var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var pidCache = new Dictionary<uint, string>();
 
         Win32Interop.EnumWindows((hwnd, _) =>
         {
             if (!IsManageableWindow(hwnd)) return true;
-            var appId = GetProcessAppId(hwnd);
+            var appId = GetProcessAppId(hwnd, pidCache);
             if (string.IsNullOrWhiteSpace(appId)) return true;
             if (!seen.ContainsKey(appId))
             {
@@ -192,37 +193,69 @@ internal sealed class WindowManager
         bool hideOtherApps,
         IReadOnlySet<string> excludedAppIds)
     {
-        var assignedLower = new HashSet<string>(assignedAppIds.Select(s => s.Trim()), StringComparer.OrdinalIgnoreCase);
-        var excludedLower = new HashSet<string>(excludedAppIds.Select(s => s.Trim()), StringComparer.OrdinalIgnoreCase);
-        var firstActivated = false;
+        var assignedLower = new HashSet<string>(
+            assignedAppIds.Select(s => s.Trim()).Where(s => s.Length > 0),
+            StringComparer.OrdinalIgnoreCase);
+        var excludedLower = new HashSet<string>(
+            excludedAppIds.Select(s => s.Trim()).Where(s => s.Length > 0),
+            StringComparer.OrdinalIgnoreCase);
+        if (assignedLower.Count == 0) return;
+
+        var pidCache = new Dictionary<uint, string>();
+        var assignedWindows = new List<IntPtr>();
+        var windowsToMinimize = new List<IntPtr>();
 
         Win32Interop.EnumWindows((hwnd, _) =>
         {
             if (!IsWorkspaceCandidateWindow(hwnd)) return true;
-            var appId = GetProcessAppId(hwnd);
+            var appId = GetProcessAppId(hwnd, pidCache);
             if (string.IsNullOrWhiteSpace(appId)) return true;
 
             if (assignedLower.Contains(appId))
             {
-                if (Win32Interop.IsIconic(hwnd))
-                {
-                    Win32Interop.ShowWindow(hwnd, Win32Interop.SW_RESTORE);
-                }
-                if (!firstActivated)
-                {
-                    Win32Interop.SetForegroundWindow(hwnd);
-                    firstActivated = true;
-                }
+                assignedWindows.Add(hwnd);
             }
             else if (hideOtherApps && !excludedLower.Contains(appId))
             {
                 if (!Win32Interop.IsIconic(hwnd) && !IsCloakedWindow(hwnd))
                 {
-                    Win32Interop.ShowWindow(hwnd, Win32Interop.SW_MINIMIZE);
+                    windowsToMinimize.Add(hwnd);
                 }
             }
             return true;
         }, IntPtr.Zero);
+
+        // Never minimize all windows on the desktop if none of the workspace's assigned apps are running
+        if (assignedWindows.Count == 0) return;
+
+        for (var i = 0; i < assignedWindows.Count; i++)
+        {
+            var hwnd = assignedWindows[i];
+            if (Win32Interop.IsIconic(hwnd))
+            {
+                Win32Interop.ShowWindowAsync(hwnd, Win32Interop.SW_RESTORE);
+            }
+            if (i == 0)
+            {
+                Win32Interop.SetForegroundWindow(hwnd);
+            }
+            else
+            {
+                Win32Interop.SetWindowPos(
+                    hwnd,
+                    Win32Interop.HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    Win32Interop.SWP_NOMOVE | Win32Interop.SWP_NOSIZE | Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_ASYNCWINDOWPOS);
+            }
+        }
+
+        foreach (var hwnd in windowsToMinimize)
+        {
+            Win32Interop.ShowWindowAsync(hwnd, Win32Interop.SW_MINIMIZE);
+        }
     }
 
     private bool IsWorkspaceCandidateWindow(IntPtr hwnd)
@@ -239,6 +272,16 @@ internal sealed class WindowManager
 
         var exStyle = Win32Interop.GetWindowLongPtr(hwnd, Win32Interop.GWL_EXSTYLE);
         if ((exStyle & Win32Interop.WS_EX_TOOLWINDOW) != 0) return false;
+
+        var isIconic = Win32Interop.IsIconic(hwnd);
+        if (!isIconic)
+        {
+            if (IsCloakedWindow(hwnd)) return false;
+            if (Win32Interop.GetWindowRect(hwnd, out var rect) && (rect.Width <= 0 || rect.Height <= 0))
+            {
+                return false;
+            }
+        }
 
         var className = Win32Interop.GetWindowClassName(hwnd);
         if (IgnoredClasses.Contains(className)) return false;
@@ -300,17 +343,31 @@ internal sealed class WindowManager
         return (left, top, right, bottom);
     }
 
-    private static string GetProcessAppId(IntPtr hwnd)
+    private static string GetProcessAppId(IntPtr hwnd, Dictionary<uint, string>? pidCache = null)
     {
         Win32Interop.GetWindowThreadProcessId(hwnd, out var pid);
         if (pid != 0)
         {
+            if (pidCache is not null && pidCache.TryGetValue(pid, out var cached))
+            {
+                return cached;
+            }
+
+            var exeName = Win32Interop.QueryProcessExecutableName(pid);
+            if (!string.IsNullOrWhiteSpace(exeName))
+            {
+                pidCache?.TryAdd(pid, exeName);
+                return exeName;
+            }
+
             try
             {
                 using var proc = Process.GetProcessById((int)pid);
                 if (!string.IsNullOrWhiteSpace(proc.ProcessName))
                 {
-                    return proc.ProcessName + ".exe";
+                    var fallbackName = proc.ProcessName + ".exe";
+                    pidCache?.TryAdd(pid, fallbackName);
+                    return fallbackName;
                 }
             }
             catch

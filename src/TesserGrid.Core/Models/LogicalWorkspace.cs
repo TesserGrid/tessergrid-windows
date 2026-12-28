@@ -81,7 +81,7 @@ public sealed record LogicalWorkspace
     public static List<string> NormalizeAppIdentifiers(IEnumerable<string>? raw)
     {
         if (raw is null) return [];
-        var unique = new HashSet<string>(StringComparer.Ordinal);
+        var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in raw)
         {
             var trimmed = item?.Trim();
@@ -90,6 +90,6 @@ public sealed record LogicalWorkspace
                 unique.Add(trimmed);
             }
         }
-        return unique.OrderBy(s => s, StringComparer.Ordinal).ToList();
+        return unique.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
     }
 }

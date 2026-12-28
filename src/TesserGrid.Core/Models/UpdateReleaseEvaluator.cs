@@ -10,7 +10,9 @@ public sealed record UpdateReleaseInfo(
     string ReleaseUrl,
     string? DownloadUrl = null,
     string? ExpectedSha256 = null,
-    long? AssetSizeBytes = null)
+    long? AssetSizeBytes = null,
+    string? AssetName = null,
+    string? Sha256SumsUrl = null)
 {
     public bool CanInstallDirectly => !string.IsNullOrWhiteSpace(DownloadUrl);
 }
@@ -24,6 +26,7 @@ public static class UpdateReleaseEvaluator
 {
     public const string AllowedWindowsDownloadPrefix =
         "https://github.com/TesserGrid/tessergrid-windows/releases/download/";
+    public const long MaxDownloadBytes = 250L * 1024 * 1024; // 250 MB safety cap
 
     public static bool IsAllowedDownloadUrl(string? url, string allowedPrefix = AllowedWindowsDownloadPrefix)
     {
@@ -49,6 +52,30 @@ public static class UpdateReleaseEvaluator
             }
         }
         return hex;
+    }
+
+    public static string? ParseSha256SumsText(string? text, string? assetName)
+    {
+        if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(assetName)) return null;
+        var target = assetName.Trim();
+        foreach (var rawLine in text.Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length < 66) continue;
+            var hexPart = line[..64];
+            var validated = ExtractSha256(hexPart);
+            if (validated is null) continue;
+            var rest = line[64..].TrimStart();
+            if (rest.StartsWith('*')) rest = rest[1..];
+            if (rest.StartsWith("./", StringComparison.Ordinal)) rest = rest[2..];
+            var baseName = Path.GetFileName(rest);
+            if (string.Equals(rest, target, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(baseName, target, StringComparison.OrdinalIgnoreCase))
+            {
+                return validated;
+            }
+        }
+        return null;
     }
 
     public static UpdateEvaluationResult EvaluateWindowsReleaseJson(
@@ -95,8 +122,11 @@ public static class UpdateReleaseEvaluator
             }
 
             var preferredSuffix = isArm64 ? "-win-arm64.zip" : "-win-x64.zip";
+            var disallowedArchMarker = isArm64 ? "-win-x64" : "-win-arm64";
+            string? assetName = null;
             string? downloadUrl = null;
             string? expectedSha256 = null;
+            string? sha256SumsUrl = null;
             long? assetSizeBytes = null;
 
             if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
@@ -111,12 +141,27 @@ public static class UpdateReleaseEvaluator
                         : null;
                     if (string.IsNullOrWhiteSpace(name)) continue;
 
-                    if (name.EndsWith(preferredSuffix, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(name, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var sumsRawUrl = asset.TryGetProperty("browser_download_url", out var sumsEl) && sumsEl.ValueKind == JsonValueKind.String
+                            ? sumsEl.GetString()
+                            : null;
+                        if (IsAllowedDownloadUrl(sumsRawUrl, AllowedWindowsDownloadPrefix))
+                        {
+                            sha256SumsUrl = sumsRawUrl;
+                        }
+                        continue;
+                    }
+
+                    if (preferred is null && name.EndsWith(preferredSuffix, StringComparison.OrdinalIgnoreCase))
                     {
                         preferred = asset;
-                        break;
+                        continue;
                     }
-                    if (fallback is null && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    if (fallback is null &&
+                        name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                        !name.Contains(disallowedArchMarker, StringComparison.OrdinalIgnoreCase) &&
+                        !name.Contains("-win-x86", StringComparison.OrdinalIgnoreCase))
                     {
                         fallback = asset;
                     }
@@ -125,6 +170,9 @@ public static class UpdateReleaseEvaluator
                 var chosen = preferred ?? fallback;
                 if (chosen.HasValue)
                 {
+                    assetName = chosen.Value.TryGetProperty("name", out var chosenNameEl) && chosenNameEl.ValueKind == JsonValueKind.String
+                        ? chosenNameEl.GetString()
+                        : null;
                     var rawUrl = chosen.Value.TryGetProperty("browser_download_url", out var dlEl) && dlEl.ValueKind == JsonValueKind.String
                         ? dlEl.GetString()
                         : null;
@@ -150,7 +198,9 @@ public static class UpdateReleaseEvaluator
                 ReleaseUrl: htmlUrl,
                 DownloadUrl: downloadUrl,
                 ExpectedSha256: expectedSha256,
-                AssetSizeBytes: assetSizeBytes);
+                AssetSizeBytes: assetSizeBytes,
+                AssetName: assetName,
+                Sha256SumsUrl: sha256SumsUrl);
 
             return new UpdateEvaluationResult(info, false, null);
         }

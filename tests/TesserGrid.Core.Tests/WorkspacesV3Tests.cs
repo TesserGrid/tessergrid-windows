@@ -96,7 +96,7 @@ public sealed class WorkspacesV3Tests
                 name: "Work",
                 symbolName: "briefcase.fill",
                 layoutId: focusLayout.Id,
-                assignedAppIdentifiers: ["code.exe", "  wt.exe  ", "code.exe", ""],
+                assignedAppIdentifiers: ["code.exe", "  wt.exe  ", "CODE.EXE", ""],
                 hideOtherApps: true,
                 shortcut: altW);
 
@@ -115,8 +115,9 @@ public sealed class WorkspacesV3Tests
             Assert.Equal(work.Id, reloaded.ActiveLogicalWorkspaceId);
             Assert.True(reloaded.Settings.ShowWorkspaceNameInMenuBar);
 
-            // Pruning removes stale spaceShortcuts and stale spaceNames
-            var (pruned, _) = reloaded.PruneWorkspaceAssignments(new HashSet<string>(StringComparer.Ordinal) { "SPACE-1" });
+            // Pruning removes stale spaceShortcuts and stale spaceNames and counts them
+            var (pruned, removedCount) = reloaded.PruneWorkspaceAssignments(new HashSet<string>(StringComparer.Ordinal) { "SPACE-1" });
+            Assert.Equal(1, removedCount);
             Assert.Equal(alt1, pruned.ShortcutForSpace("SPACE-1"));
             Assert.Null(pruned.ShortcutForSpace("SPACE-STALE"));
 
@@ -215,9 +216,10 @@ public sealed class WorkspacesV3Tests
         // Multi-monitor label orders displays left-to-right (DISPLAY-LEFT before DISPLAY-RIGHT)
         Assert.Equal("Desktop 1 · Desktop 2", ctrl.MenuBarWorkspaceLabel());
 
-        // Custom names override generic Desktop N labels
-        ctrl.SetCustomSpaceName("desk-1", "Work");
-        ctrl.SetCustomSpaceName("desk-2", "Docs");
+        // Custom names override generic Desktop N labels; no-op returns false
+        Assert.True(ctrl.SetCustomSpaceName("desk-1", "Work"));
+        Assert.False(ctrl.SetCustomSpaceName("desk-1", "Work"));
+        Assert.True(ctrl.SetCustomSpaceName("desk-2", "Docs"));
         Assert.Equal("Work", ctrl.ActiveWorkspaceDisplayName("DISPLAY-LEFT"));
         Assert.Equal("Work · Docs", ctrl.MenuBarWorkspaceLabel());
 
@@ -247,10 +249,14 @@ public sealed class WorkspacesV3Tests
         Assert.True(adapter.VisibilityCalls[0].HideOthers);
         Assert.Contains(adapter.Toasts, t => t.Title == "Deep Work" && t.Subtitle.Contains("2 apps", StringComparison.Ordinal));
 
+        // Failed Desktop switch preserves active App Workspace
+        Assert.False(ctrl.SwitchToDesktopWorkspace("desk-missing", showFeedback: false));
+        Assert.Equal(work.Id, ctrl.ActiveLogicalWorkspace?.Id);
+
         // Switching to Desktop clears active App Workspace and invokes adapter switch
         Assert.True(ctrl.SwitchToDesktopWorkspace("desk-2", showFeedback: true));
         Assert.Null(ctrl.ActiveLogicalWorkspace);
-        Assert.Equal(["desk-2"], adapter.SwitchedSpaceIds);
+        Assert.Equal(["desk-missing", "desk-2"], adapter.SwitchedSpaceIds);
         // Both monitors now on desk-2 -> deduplicated to single "Docs"
         Assert.Equal("Docs", ctrl.MenuBarWorkspaceLabel());
 

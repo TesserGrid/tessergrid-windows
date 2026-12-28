@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -62,10 +63,28 @@ public partial class SettingsWindow : Window
         new("globe", "Globe (Web)"),
     ];
 
+    private static readonly SolidColorBrush WarningBrush = Freeze(Color.FromRgb(0xB4, 0x53, 0x09));
+    private static readonly SolidColorBrush ActiveGreenBrush = Freeze(Color.FromRgb(0x15, 0x80, 0x3D));
+    private static readonly SolidColorBrush ActivePillBgBrush = Freeze(Color.FromRgb(0xE0, 0xEA, 0xFF));
+    private static readonly SolidColorBrush ActivePillFgBrush = Freeze(Color.FromRgb(0x1D, 0x4E, 0xD8));
+    private static readonly SolidColorBrush DangerRedBrush = Freeze(Color.FromRgb(0xB9, 0x1C, 0x1C));
+    private static readonly SolidColorBrush CardBorderBrush = Freeze(Color.FromRgb(0xD4, 0xD8, 0xE2));
+    private static readonly SolidColorBrush ChipBgBrush = Freeze(Color.FromArgb(24, 0, 0, 0));
+
+    private static SolidColorBrush Freeze(Color c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
+
     private readonly AppController _app;
     private bool _suppressEvents;
+    private bool _refreshPending;
+    private bool _suppressWorkspacesRebuild;
     private string? _selectedDisplayId;
     private string? _selectedSpaceId;
+    private IReadOnlyList<RunningAppInfo> _cachedRunningApps = [];
 
     internal SettingsWindow(AppController app, SettingsTab initialTab)
     {
@@ -76,7 +95,9 @@ public partial class SettingsWindow : Window
         Loaded += (_, _) =>
         {
             SelectTab(initialTab);
-            RefreshAllTabs();
+            AboutVersionText.Text = $"Version {UpdateChecker.CurrentVersionString}";
+            UpdateStatusLabels(_app.UpdateChecker.State);
+            RefreshActiveTab(refreshRunningApps: true);
         };
 
         _app.StateChanged += OnAppStateChanged;
@@ -105,39 +126,113 @@ public partial class SettingsWindow : Window
 
     private void ApplyTheme()
     {
+        if (SystemParameters.HighContrast)
+        {
+            Background = SystemColors.WindowBrush;
+            Foreground = SystemColors.WindowTextBrush;
+            return;
+        }
         // Keep SettingsWindow in crisp native light surface so standard WPF TabControl/ComboBox/CheckBox
         // controls always have high-contrast readable text on Windows 10 & 11.
-        Background = new SolidColorBrush(Color.FromRgb(0xF5, 0xF6, 0xFA));
-        Foreground = new SolidColorBrush(Color.FromRgb(0x17, 0x1A, 0x21));
+        Background = Freeze(Color.FromRgb(0xF5, 0xF6, 0xFA));
+        Foreground = Freeze(Color.FromRgb(0x17, 0x1A, 0x21));
+    }
+
+    private void OnMainTabsSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ReferenceEquals(e.Source, MainTabs) || !IsLoaded) return;
+        RefreshActiveTab(refreshRunningApps: MainTabs.SelectedIndex is 3 or 4);
     }
 
     private void OnAppStateChanged()
     {
-        Dispatcher.BeginInvoke(RefreshAllTabs);
+        if (_refreshPending || Dispatcher.HasShutdownStarted) return;
+        _refreshPending = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            _refreshPending = false;
+            if (!IsLoaded) return;
+            RefreshActiveTab(refreshRunningApps: false);
+        });
     }
 
     private void OnUpdateStateChanged(UpdateCheckState state)
     {
-        Dispatcher.BeginInvoke(() => UpdateStatusLabels(state));
+        if (!Dispatcher.HasShutdownStarted)
+        {
+            Dispatcher.BeginInvoke(() => UpdateStatusLabels(state));
+        }
     }
 
-    private void RefreshAllTabs()
+    private void RefreshActiveTab(bool refreshRunningApps = false)
     {
+        if (refreshRunningApps || _cachedRunningApps.Count == 0 && MainTabs.SelectedIndex is 3 or 4)
+        {
+            _cachedRunningApps = _app.GetRunningExternalApps();
+        }
+
         _suppressEvents = true;
         try
         {
-            RefreshGeneralTab();
-            RefreshShortcutsTab();
-            RefreshGridAndSpacingTab();
-            RefreshWorkspacesTab();
-            RefreshExcludedAppsTab();
-            AboutVersionText.Text = $"Version {UpdateChecker.CurrentVersionString}";
+            switch (MainTabs.SelectedIndex)
+            {
+                case 0:
+                    RefreshGeneralTab();
+                    break;
+                case 1:
+                    RefreshShortcutsTab();
+                    break;
+                case 2:
+                    RefreshGridAndSpacingTab();
+                    break;
+                case 3:
+                    if (!_suppressWorkspacesRebuild)
+                    {
+                        RefreshWorkspacesTab();
+                    }
+                    break;
+                case 4:
+                    RefreshExcludedAppsTab();
+                    break;
+                case 5:
+                    AboutVersionText.Text = $"Version {UpdateChecker.CurrentVersionString}";
+                    break;
+            }
             UpdateStatusLabels(_app.UpdateChecker.State);
         }
         finally
         {
             _suppressEvents = false;
         }
+    }
+
+    private Dictionary<string, List<string>> BuildAllShortcutConflicts()
+    {
+        var allEntries = new List<NamedShortcutEntry>();
+        var failedIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var action in ShortcutCatalog.AllActions)
+        {
+            if (_app.State.Settings.Shortcuts.TryGetValue(action, out var b))
+            {
+                allEntries.Add(new NamedShortcutEntry($"action:{action}", ShortcutCatalog.Metadata[action].Title, b));
+            }
+            if (_app.FailedShortcutActions.Contains(action)) failedIds.Add($"action:{action}");
+        }
+        foreach (var ws in _app.State.LogicalWorkspaces)
+        {
+            if (ws.Shortcut is not null)
+            {
+                allEntries.Add(new NamedShortcutEntry($"workspace:{ws.Id}", $"Workspace \"{ws.DisplayName}\"", ws.Shortcut));
+            }
+            if (_app.FailedWorkspaceShortcutIds.Contains(ws.Id)) failedIds.Add($"workspace:{ws.Id}");
+        }
+        foreach (var (spaceId, b) in _app.State.SpaceShortcuts)
+        {
+            var label = _app.State.CustomNameForSpace(spaceId) ?? spaceId;
+            allEntries.Add(new NamedShortcutEntry($"desktop:{spaceId}", $"Desktop \"{label}\"", b));
+            if (_app.FailedSpaceShortcutIds.Contains(spaceId)) failedIds.Add($"desktop:{spaceId}");
+        }
+        return ShortcutCatalog.FindAllConflicts(allEntries, failedIds);
     }
 
     // =========================================================================
@@ -225,14 +320,15 @@ public partial class SettingsWindow : Window
     {
         ShortcutsListPanel.Children.Clear();
         var bindings = _app.State.Settings.Shortcuts;
-        var conflicts = ShortcutCatalog.FindConflicts(bindings, _app.FailedShortcutActions);
+        var allConflicts = BuildAllShortcutConflicts();
+        var actionConflictCount = ShortcutCatalog.AllActions.Count(a => allConflicts.ContainsKey($"action:{a}"));
 
-        if (conflicts.Count > 0)
+        if (actionConflictCount > 0)
         {
             ShortcutConflictBanner.Visibility = Visibility.Visible;
-            ShortcutConflictText.Text = conflicts.Count == 1
+            ShortcutConflictText.Text = actionConflictCount == 1
                 ? "1 shortcut has a conflict or could not be registered with Windows. Check the highlighted row below."
-                : $"{conflicts.Count} shortcuts have conflicts or could not be registered with Windows. Check the highlighted rows below.";
+                : $"{actionConflictCount} shortcuts have conflicts or could not be registered with Windows. Check the highlighted rows below.";
         }
         else
         {
@@ -275,17 +371,18 @@ public partial class SettingsWindow : Window
                 Grid.SetColumn(titleText, 0);
                 row.Children.Add(titleText);
 
-                if (conflicts.TryGetValue(action, out var reasons))
+                if (allConflicts.TryGetValue($"action:{action}", out var reasons))
                 {
                     var warn = new TextBlock
                     {
                         Text = "⚠",
-                        Foreground = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B)),
+                        Foreground = SystemParameters.HighContrast ? SystemColors.WindowTextBrush : WarningBrush,
                         FontSize = 14,
                         VerticalAlignment = VerticalAlignment.Center,
                         Margin = new Thickness(0, 0, 8, 0),
                         ToolTip = string.Join("\n", reasons),
                     };
+                    AutomationProperties.SetName(warn, $"Shortcut conflict: {string.Join("; ", reasons)}");
                     Grid.SetColumn(warn, 1);
                     row.Children.Add(warn);
                 }
@@ -295,6 +392,7 @@ public partial class SettingsWindow : Window
                 {
                     Binding = bindings.TryGetValue(action, out var b) ? b : null,
                 };
+                AutomationProperties.SetName(recorder, $"{meta.Title} shortcut");
                 recorder.RecordingStateChanged += recording => _app.SetHotkeysPaused(recording);
                 recorder.BindingChanged += next => _app.SetShortcut(capturedAction, next);
                 Grid.SetColumn(recorder, 2);
@@ -306,8 +404,9 @@ public partial class SettingsWindow : Window
                     Width = 26,
                     Height = 28,
                     Margin = new Thickness(6, 0, 0, 0),
-                    ToolTip = "Clear shortcut",
+                    ToolTip = $"Clear shortcut for {meta.Title}",
                 };
+                AutomationProperties.SetName(clearBtn, $"Clear shortcut for {meta.Title}");
                 clearBtn.Click += (_, _) => _app.SetShortcut(capturedAction, null);
                 Grid.SetColumn(clearBtn, 3);
                 row.Children.Add(clearBtn);
@@ -475,7 +574,7 @@ public partial class SettingsWindow : Window
         if (GridMonitorCombo.SelectedItem is DisplayItem item)
         {
             _selectedDisplayId = item.Display.Id;
-            RefreshAllTabs();
+            RefreshActiveTab();
         }
     }
 
@@ -485,7 +584,7 @@ public partial class SettingsWindow : Window
         if (GridWorkspaceCombo.SelectedItem is WorkspaceDropdownItem item)
         {
             _selectedSpaceId = item.SpaceId;
-            RefreshAllTabs();
+            RefreshActiveTab();
         }
     }
 
@@ -606,36 +705,9 @@ public partial class SettingsWindow : Window
     {
         ShowWorkspaceNameCheck.IsChecked = _app.State.Settings.ShowWorkspaceNameInMenuBar;
 
-        var runningApps = _app.GetRunningExternalApps();
+        var runningApps = _cachedRunningApps;
         var activeLogicalId = _app.State.ActiveLogicalWorkspaceId;
-
-        // Collect all shortcut entries across actions, App Workspaces, and Desktops for conflict detection
-        var allEntries = new List<NamedShortcutEntry>();
-        var failedIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var action in ShortcutCatalog.AllActions)
-        {
-            if (_app.State.Settings.Shortcuts.TryGetValue(action, out var b))
-            {
-                allEntries.Add(new NamedShortcutEntry($"action:{action}", ShortcutCatalog.Metadata[action].Title, b));
-            }
-            if (_app.FailedShortcutActions.Contains(action)) failedIds.Add($"action:{action}");
-        }
-        foreach (var ws in _app.State.LogicalWorkspaces)
-        {
-            if (ws.Shortcut is not null)
-            {
-                allEntries.Add(new NamedShortcutEntry($"workspace:{ws.Id}", $"Workspace \"{ws.DisplayName}\"", ws.Shortcut));
-            }
-            if (_app.FailedWorkspaceShortcutIds.Contains(ws.Id)) failedIds.Add($"workspace:{ws.Id}");
-        }
-        foreach (var (spaceId, b) in _app.State.SpaceShortcuts)
-        {
-            var label = _app.State.CustomNameForSpace(spaceId) ?? spaceId;
-            allEntries.Add(new NamedShortcutEntry($"desktop:{spaceId}", $"Desktop \"{label}\"", b));
-            if (_app.FailedSpaceShortcutIds.Contains(spaceId)) failedIds.Add($"desktop:{spaceId}");
-        }
-
-        var allConflicts = ShortcutCatalog.FindAllConflicts(allEntries, failedIds);
+        var allConflicts = BuildAllShortcutConflicts();
         var anyWorkspaceConflict = _app.State.LogicalWorkspaces.Any(w =>
             allConflicts.ContainsKey($"workspace:{w.Id}") || _app.FailedWorkspaceShortcutIds.Contains(w.Id));
         WorkspaceShortcutConflictBanner.Visibility = anyWorkspaceConflict ? Visibility.Visible : Visibility.Collapsed;
@@ -780,7 +852,7 @@ public partial class SettingsWindow : Window
             {
                 labelStack.Children.Add(new Border
                 {
-                    Background = new SolidColorBrush(Color.FromArgb(38, 37, 99, 235)),
+                    Background = SystemParameters.HighContrast ? SystemColors.HighlightBrush : ActivePillBgBrush,
                     CornerRadius = new CornerRadius(8),
                     Padding = new Thickness(6, 1, 6, 1),
                     Margin = new Thickness(6, 0, 0, 0),
@@ -789,7 +861,7 @@ public partial class SettingsWindow : Window
                         Text = "Active",
                         FontSize = 10.5,
                         FontWeight = FontWeights.SemiBold,
-                        Foreground = new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB)),
+                        Foreground = SystemParameters.HighContrast ? SystemColors.HighlightTextBrush : ActivePillFgBrush,
                     },
                 });
             }
@@ -804,22 +876,7 @@ public partial class SettingsWindow : Window
                 Margin = new Thickness(0, 0, 6, 0),
                 ToolTip = $"Custom name for {desktop.Name} (press Enter or leave field to save)",
             };
-            void CommitDesktopName()
-            {
-                if (_suppressEvents) return;
-                _app.SetCustomSpaceName(capturedId, nameBox.Text);
-            }
-            nameBox.LostFocus += (_, _) => CommitDesktopName();
-            nameBox.KeyDown += (_, e) =>
-            {
-                if (e.Key == Key.Enter)
-                {
-                    CommitDesktopName();
-                    e.Handled = true;
-                }
-            };
-            Grid.SetColumn(nameBox, 1);
-            row.Children.Add(nameBox);
+            AutomationProperties.SetName(nameBox, $"Custom name for {desktop.Name}");
 
             var resetNameBtn = new Button
             {
@@ -830,6 +887,36 @@ public partial class SettingsWindow : Window
                 ToolTip = $"Reset to {capturedDefaultName}",
                 IsEnabled = !string.IsNullOrEmpty(customName),
             };
+            AutomationProperties.SetName(resetNameBtn, $"Reset name for {capturedDefaultName}");
+
+            void CommitDesktopName(bool allowRebuild)
+            {
+                if (_suppressEvents) return;
+                if (!allowRebuild) _suppressWorkspacesRebuild = true;
+                try
+                {
+                    if (_app.SetCustomSpaceName(capturedId, nameBox.Text))
+                    {
+                        resetNameBtn.IsEnabled = !string.IsNullOrWhiteSpace(nameBox.Text);
+                    }
+                }
+                finally
+                {
+                    if (!allowRebuild) _suppressWorkspacesRebuild = false;
+                }
+            }
+            nameBox.LostFocus += (_, _) => CommitDesktopName(allowRebuild: false);
+            nameBox.KeyDown += (_, e) =>
+            {
+                if (e.Key == Key.Enter)
+                {
+                    CommitDesktopName(allowRebuild: true);
+                    e.Handled = true;
+                }
+            };
+            Grid.SetColumn(nameBox, 1);
+            row.Children.Add(nameBox);
+
             resetNameBtn.Click += (_, _) => _app.SetCustomSpaceName(capturedId, null);
             Grid.SetColumn(resetNameBtn, 2);
             row.Children.Add(resetNameBtn);
@@ -842,28 +929,32 @@ public partial class SettingsWindow : Window
                 Margin = new Thickness(0, 0, 8, 0),
                 IsEnabled = !desktop.IsCurrent,
             };
+            AutomationProperties.SetName(switchDesktopBtn, $"Switch to {capturedDefaultName}");
             switchDesktopBtn.Click += (_, _) => _app.SwitchToDesktopWorkspace(capturedId, showFeedback: true);
             Grid.SetColumn(switchDesktopBtn, 3);
             row.Children.Add(switchDesktopBtn);
 
             if (hasConflict)
             {
+                var conflictTip = conflictReasons is { Count: > 0 }
+                    ? string.Join("\n", conflictReasons)
+                    : "Shortcut conflict with Windows or another app.";
                 var warn = new TextBlock
                 {
                     Text = "⚠",
-                    Foreground = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B)),
+                    Foreground = SystemParameters.HighContrast ? SystemColors.WindowTextBrush : WarningBrush,
                     FontSize = 14,
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(0, 0, 6, 0),
-                    ToolTip = conflictReasons is { Count: > 0 }
-                        ? string.Join("\n", conflictReasons)
-                        : "Shortcut conflict with Windows or another app.",
+                    ToolTip = conflictTip,
                 };
+                AutomationProperties.SetName(warn, $"Shortcut conflict for {capturedDefaultName}: {conflictTip}");
                 Grid.SetColumn(warn, 4);
                 row.Children.Add(warn);
             }
 
             var recorder = new ShortcutRecorderControl { Binding = binding };
+            AutomationProperties.SetName(recorder, $"Shortcut for {capturedDefaultName}");
             recorder.RecordingStateChanged += recording => _app.SetHotkeysPaused(recording);
             recorder.BindingChanged += next => _app.SetSpaceShortcut(capturedId, next);
             Grid.SetColumn(recorder, 5);
@@ -875,8 +966,9 @@ public partial class SettingsWindow : Window
                 Width = 26,
                 Height = 28,
                 Margin = new Thickness(6, 0, 0, 0),
-                ToolTip = "Clear shortcut",
+                ToolTip = $"Clear shortcut for {capturedDefaultName}",
             };
+            AutomationProperties.SetName(clearScBtn, $"Clear shortcut for {capturedDefaultName}");
             clearScBtn.Click += (_, _) => _app.SetSpaceShortcut(capturedId, null);
             Grid.SetColumn(clearScBtn, 6);
             row.Children.Add(clearScBtn);
@@ -892,6 +984,7 @@ public partial class SettingsWindow : Window
         Dictionary<string, List<string>> allConflicts)
     {
         var captured = workspace;
+        var wsName = workspace.DisplayName;
         var isActive = string.Equals(activeLogicalId, workspace.Id, StringComparison.Ordinal);
         var hasConflict = allConflicts.TryGetValue($"workspace:{workspace.Id}", out var conflictReasons) ||
                           _app.FailedWorkspaceShortcutIds.Contains(workspace.Id);
@@ -906,6 +999,7 @@ public partial class SettingsWindow : Window
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var symbolCombo = new ComboBox { Height = 28, Margin = new Thickness(0, 0, 8, 0) };
+        AutomationProperties.SetName(symbolCombo, $"Icon for {wsName}");
         foreach (var opt in SymbolOptions)
         {
             symbolCombo.Items.Add(opt);
@@ -920,7 +1014,8 @@ public partial class SettingsWindow : Window
             if (_suppressEvents) return;
             if (symbolCombo.SelectedItem is SymbolDropdownItem chosen)
             {
-                _app.UpdateLogicalWorkspace(captured with { SymbolName = chosen.Symbol });
+                captured = captured with { SymbolName = chosen.Symbol };
+                _app.UpdateLogicalWorkspace(captured);
             }
         };
         Grid.SetColumn(symbolCombo, 0);
@@ -933,20 +1028,30 @@ public partial class SettingsWindow : Window
             VerticalContentAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 8, 0),
         };
-        void CommitName()
+        AutomationProperties.SetName(nameBox, $"Workspace name for {wsName}");
+        void CommitName(bool allowRebuild)
         {
             if (_suppressEvents) return;
             if (!string.Equals(nameBox.Text, captured.Name, StringComparison.Ordinal))
             {
-                _app.UpdateLogicalWorkspace(captured with { Name = nameBox.Text });
+                if (!allowRebuild) _suppressWorkspacesRebuild = true;
+                try
+                {
+                    captured = captured with { Name = nameBox.Text };
+                    _app.UpdateLogicalWorkspace(captured);
+                }
+                finally
+                {
+                    if (!allowRebuild) _suppressWorkspacesRebuild = false;
+                }
             }
         }
-        nameBox.LostFocus += (_, _) => CommitName();
+        nameBox.LostFocus += (_, _) => CommitName(allowRebuild: false);
         nameBox.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter)
             {
-                CommitName();
+                CommitName(allowRebuild: true);
                 e.Handled = true;
             }
         };
@@ -958,7 +1063,7 @@ public partial class SettingsWindow : Window
             var badge = new TextBlock
             {
                 Text = "✓ Active",
-                Foreground = new SolidColorBrush(Color.FromRgb(0x16, 0xA3, 0x4A)),
+                Foreground = SystemParameters.HighContrast ? SystemColors.WindowTextBrush : ActiveGreenBrush,
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(4, 0, 10, 0),
@@ -975,6 +1080,7 @@ public partial class SettingsWindow : Window
                 Padding = new Thickness(10, 2, 10, 2),
                 Margin = new Thickness(0, 0, 6, 0),
             };
+            AutomationProperties.SetName(switchBtn, $"Switch to workspace {wsName}");
             switchBtn.Click += (_, _) => _app.ActivateLogicalWorkspace(captured.Id, showFeedback: true);
             Grid.SetColumn(switchBtn, 2);
             topRow.Children.Add(switchBtn);
@@ -985,9 +1091,22 @@ public partial class SettingsWindow : Window
             Content = "Delete",
             Height = 28,
             Padding = new Thickness(8, 2, 8, 2),
-            Foreground = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26)),
+            Foreground = SystemParameters.HighContrast ? SystemColors.ControlTextBrush : DangerRedBrush,
         };
-        delBtn.Click += (_, _) => _app.DeleteLogicalWorkspace(captured.Id);
+        AutomationProperties.SetName(delBtn, $"Delete workspace {wsName}");
+        delBtn.Click += (_, _) =>
+        {
+            var res = MessageBox.Show(
+                this,
+                $"Delete App Workspace “{captured.DisplayName}”? Your apps and grid layouts will not be affected.",
+                "Delete App Workspace",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (res == MessageBoxResult.Yes)
+            {
+                _app.DeleteLogicalWorkspace(captured.Id);
+            }
+        };
         Grid.SetColumn(delBtn, 3);
         topRow.Children.Add(delBtn);
         stack.Children.Add(topRow);
@@ -1010,6 +1129,7 @@ public partial class SettingsWindow : Window
         midRow.Children.Add(gridLbl);
 
         var layoutCombo = new ComboBox { Width = 240, Height = 28, HorizontalAlignment = HorizontalAlignment.Left };
+        AutomationProperties.SetName(layoutCombo, $"Grid layout for {wsName}");
         var keepItem = new WorkspaceLayoutDropdownItem("Keep Current Grid", null);
         layoutCombo.Items.Add(keepItem);
         WorkspaceLayoutDropdownItem selectedLayoutItem = keepItem;
@@ -1028,7 +1148,8 @@ public partial class SettingsWindow : Window
             if (_suppressEvents) return;
             if (layoutCombo.SelectedItem is WorkspaceLayoutDropdownItem chosen)
             {
-                _app.UpdateLogicalWorkspace(captured with { LayoutId = chosen.LayoutId });
+                captured = captured with { LayoutId = chosen.LayoutId };
+                _app.UpdateLogicalWorkspace(captured);
             }
         };
         Grid.SetColumn(layoutCombo, 1);
@@ -1036,22 +1157,25 @@ public partial class SettingsWindow : Window
 
         if (hasConflict)
         {
+            var conflictTip = conflictReasons is { Count: > 0 }
+                ? string.Join("\n", conflictReasons)
+                : "Shortcut conflict with Windows or another app.";
             var warn = new TextBlock
             {
                 Text = "⚠",
-                Foreground = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B)),
+                Foreground = SystemParameters.HighContrast ? SystemColors.WindowTextBrush : WarningBrush,
                 FontSize = 14,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 6, 0),
-                ToolTip = conflictReasons is { Count: > 0 }
-                    ? string.Join("\n", conflictReasons)
-                    : "Shortcut conflict with Windows or another app.",
+                ToolTip = conflictTip,
             };
+            AutomationProperties.SetName(warn, $"Shortcut conflict for {wsName}: {conflictTip}");
             Grid.SetColumn(warn, 2);
             midRow.Children.Add(warn);
         }
 
         var recorder = new ShortcutRecorderControl { Binding = workspace.Shortcut };
+        AutomationProperties.SetName(recorder, $"Shortcut for workspace {wsName}");
         recorder.RecordingStateChanged += recording => _app.SetHotkeysPaused(recording);
         recorder.BindingChanged += next => _app.SetLogicalWorkspaceShortcut(captured.Id, next);
         Grid.SetColumn(recorder, 3);
@@ -1063,8 +1187,9 @@ public partial class SettingsWindow : Window
             Width = 26,
             Height = 28,
             Margin = new Thickness(6, 0, 0, 0),
-            ToolTip = "Clear shortcut",
+            ToolTip = $"Clear shortcut for {wsName}",
         };
+        AutomationProperties.SetName(clearScBtn, $"Clear shortcut for {wsName}");
         clearScBtn.Click += (_, _) => _app.SetLogicalWorkspaceShortcut(captured.Id, null);
         Grid.SetColumn(clearScBtn, 4);
         midRow.Children.Add(clearScBtn);
@@ -1078,6 +1203,7 @@ public partial class SettingsWindow : Window
         if (availableApps.Count > 0)
         {
             var appCombo = new ComboBox { Width = 190, Height = 26, Margin = new Thickness(0, 0, 6, 0) };
+            AutomationProperties.SetName(appCombo, $"Running app to assign to {wsName}");
             foreach (var app in availableApps)
             {
                 appCombo.Items.Add(new RunningAppDropdownItem($"{app.DisplayName} ({app.AppId})", app.AppId));
@@ -1091,6 +1217,7 @@ public partial class SettingsWindow : Window
                 Padding = new Thickness(8, 2, 8, 2),
                 Margin = new Thickness(0, 0, 10, 0),
             };
+            AutomationProperties.SetName(assignBtn, $"Assign selected running app to {wsName}");
             assignBtn.Click += (_, _) =>
             {
                 if (appCombo.SelectedItem is RunningAppDropdownItem item)
@@ -1112,6 +1239,23 @@ public partial class SettingsWindow : Window
             Margin = new Thickness(0, 0, 6, 0),
             ToolTip = "Pin an app by executable name (e.g. code.exe)",
         };
+        AutomationProperties.SetName(manualAppBox, $"Executable name to pin to {wsName}");
+        void PinManualApp()
+        {
+            var id = manualAppBox.Text.Trim();
+            if (string.IsNullOrEmpty(id)) return;
+            var nextApps = captured.AssignedAppIdentifiers.ToList();
+            nextApps.Add(id);
+            _app.UpdateLogicalWorkspace(captured with { AssignedAppIdentifiers = nextApps });
+        }
+        manualAppBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                PinManualApp();
+                e.Handled = true;
+            }
+        };
         var pinBtn = new Button
         {
             Content = "Pin",
@@ -1119,14 +1263,8 @@ public partial class SettingsWindow : Window
             Padding = new Thickness(8, 2, 8, 2),
             Margin = new Thickness(0, 0, 12, 0),
         };
-        pinBtn.Click += (_, _) =>
-        {
-            var id = manualAppBox.Text.Trim();
-            if (string.IsNullOrEmpty(id)) return;
-            var nextApps = captured.AssignedAppIdentifiers.ToList();
-            nextApps.Add(id);
-            _app.UpdateLogicalWorkspace(captured with { AssignedAppIdentifiers = nextApps });
-        };
+        AutomationProperties.SetName(pinBtn, $"Pin app to {wsName}");
+        pinBtn.Click += (_, _) => PinManualApp();
         appRow.Children.Add(manualAppBox);
         appRow.Children.Add(pinBtn);
 
@@ -1139,13 +1277,22 @@ public partial class SettingsWindow : Window
                 VerticalAlignment = VerticalAlignment.Center,
                 FontSize = 12,
             };
+            AutomationProperties.SetName(hideOthersCheck, $"Hide other apps when switching to {wsName}");
             hideOthersCheck.Checked += (_, _) =>
             {
-                if (!_suppressEvents) _app.UpdateLogicalWorkspace(captured with { HideOtherApps = true });
+                if (!_suppressEvents)
+                {
+                    captured = captured with { HideOtherApps = true };
+                    _app.UpdateLogicalWorkspace(captured);
+                }
             };
             hideOthersCheck.Unchecked += (_, _) =>
             {
-                if (!_suppressEvents) _app.UpdateLogicalWorkspace(captured with { HideOtherApps = false });
+                if (!_suppressEvents)
+                {
+                    captured = captured with { HideOtherApps = false };
+                    _app.UpdateLogicalWorkspace(captured);
+                }
             };
             appRow.Children.Add(hideOthersCheck);
         }
@@ -1154,7 +1301,7 @@ public partial class SettingsWindow : Window
             appRow.Children.Add(new TextBlock
             {
                 Text = "Layout-only workspace",
-                Opacity = 0.65,
+                Opacity = 0.72,
                 FontSize = 11.5,
                 VerticalAlignment = VerticalAlignment.Center,
             });
@@ -1186,8 +1333,9 @@ public partial class SettingsWindow : Window
                     Padding = new Thickness(4, 0, 4, 0),
                     BorderThickness = new Thickness(0),
                     Background = Brushes.Transparent,
-                    ToolTip = $"Remove {appTitle}",
+                    ToolTip = $"Remove {appTitle} from {wsName}",
                 };
+                AutomationProperties.SetName(removeChipBtn, $"Remove {appTitle} from {wsName}");
                 removeChipBtn.Click += (_, _) =>
                 {
                     var nextApps = captured.AssignedAppIdentifiers
@@ -1199,7 +1347,9 @@ public partial class SettingsWindow : Window
 
                 chips.Children.Add(new Border
                 {
-                    Background = new SolidColorBrush(Color.FromArgb(24, 0, 0, 0)),
+                    Background = SystemParameters.HighContrast ? SystemColors.ControlBrush : ChipBgBrush,
+                    BorderBrush = SystemParameters.HighContrast ? SystemColors.ControlDarkBrush : Brushes.Transparent,
+                    BorderThickness = new Thickness(SystemParameters.HighContrast ? 1 : 0),
                     CornerRadius = new CornerRadius(10),
                     Padding = new Thickness(8, 2, 4, 2),
                     Margin = new Thickness(0, 0, 6, 4),
@@ -1211,10 +1361,10 @@ public partial class SettingsWindow : Window
 
         return new Border
         {
-            BorderBrush = new SolidColorBrush(Color.FromRgb(0xD4, 0xD8, 0xE2)),
+            BorderBrush = SystemParameters.HighContrast ? SystemColors.ControlDarkBrush : CardBorderBrush,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
-            Background = Brushes.White,
+            Background = SystemParameters.HighContrast ? SystemColors.WindowBrush : Brushes.White,
             Padding = new Thickness(12, 10, 12, 10),
             Margin = new Thickness(0, 0, 0, 10),
             Child = stack,
@@ -1226,7 +1376,7 @@ public partial class SettingsWindow : Window
     // =========================================================================
     private void RefreshExcludedAppsTab()
     {
-        PopulateRunningAppsCombo();
+        PopulateRunningAppsCombo(forceRefresh: false);
         ExcludedAppsListPanel.Children.Clear();
 
         var excluded = _app.State.Settings.ExcludedAppIdentifiers;
@@ -1235,7 +1385,7 @@ public partial class SettingsWindow : Window
             ExcludedAppsListPanel.Children.Add(new TextBlock
             {
                 Text = "No excluded apps yet.",
-                Opacity = 0.65,
+                Opacity = 0.72,
                 Margin = new Thickness(4, 12, 0, 0),
             });
             return;
@@ -1246,6 +1396,7 @@ public partial class SettingsWindow : Window
             var captured = appId;
             var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
             var removeBtn = new Button { Content = "Remove", Padding = new Thickness(10, 3, 10, 3) };
+            AutomationProperties.SetName(removeBtn, $"Remove {appId} from excluded apps");
             removeBtn.Click += (_, _) =>
             {
                 _app.UpdateSettings(s => s with
@@ -1268,11 +1419,15 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void PopulateRunningAppsCombo()
+    private void PopulateRunningAppsCombo(bool forceRefresh)
     {
+        if (forceRefresh || _cachedRunningApps.Count == 0)
+        {
+            _cachedRunningApps = _app.GetRunningExternalApps();
+        }
         var excludedSet = new HashSet<string>(_app.State.Settings.ExcludedAppIdentifiers, StringComparer.OrdinalIgnoreCase);
         RunningAppsCombo.Items.Clear();
-        foreach (var app in _app.GetRunningExternalApps())
+        foreach (var app in _cachedRunningApps)
         {
             if (excludedSet.Contains(app.AppId)) continue;
             RunningAppsCombo.Items.Add(new RunningAppDropdownItem($"{app.DisplayName} ({app.AppId})", app.AppId));
@@ -1280,7 +1435,16 @@ public partial class SettingsWindow : Window
         if (RunningAppsCombo.Items.Count > 0) RunningAppsCombo.SelectedIndex = 0;
     }
 
-    private void OnRefreshRunningAppsClick(object sender, RoutedEventArgs e) => PopulateRunningAppsCombo();
+    private void OnRefreshRunningAppsClick(object sender, RoutedEventArgs e) => PopulateRunningAppsCombo(forceRefresh: true);
+
+    private void OnManualAppKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            OnAddManualAppClick(sender, e);
+            e.Handled = true;
+        }
+    }
 
     private void OnAddRunningAppClick(object sender, RoutedEventArgs e)
     {

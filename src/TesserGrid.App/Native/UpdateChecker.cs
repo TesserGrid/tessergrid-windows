@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using TesserGrid.Core.Models;
 
 namespace TesserGrid.App.Native;
@@ -20,7 +21,9 @@ internal abstract record UpdateCheckState
         string ReleaseUrl,
         string? DownloadUrl = null,
         string? ExpectedSha256 = null,
-        long? AssetSizeBytes = null) : UpdateCheckState
+        long? AssetSizeBytes = null,
+        string? AssetName = null,
+        string? Sha256SumsUrl = null) : UpdateCheckState
     {
         public bool CanInstallDirectly => !string.IsNullOrWhiteSpace(DownloadUrl);
     }
@@ -40,6 +43,9 @@ internal sealed class UpdateChecker
     public const string FallbackReleasesPageUrl = "https://github.com/TesserGrid/tessergrid-windows/releases";
 
     private static readonly HttpClient Http = CreateHttpClient();
+    private static readonly Lazy<bool> CachedCanInstallInPlace = new(ProbeCanInstallInPlace);
+
+    private int _isInstalling;
 
     public UpdateCheckState State { get; private set; } = new UpdateCheckState.Idle();
     public event Action<UpdateCheckState>? StateChanged;
@@ -51,28 +57,27 @@ internal sealed class UpdateChecker
 
     public UpdateCheckState.Available? AvailableRelease => State as UpdateCheckState.Available;
 
-    public static bool CanInstallInPlace
+    public static bool CanInstallInPlace => CachedCanInstallInPlace.Value;
+
+    private static bool ProbeCanInstallInPlace()
     {
-        get
+        var exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath) || !exePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
-            var exePath = Environment.ProcessPath;
-            if (string.IsNullOrWhiteSpace(exePath) || !exePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-            var dir = Path.GetDirectoryName(exePath);
-            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return false;
-            try
-            {
-                var probe = Path.Combine(dir, $".tessergrid-write-test-{Guid.NewGuid():N}");
-                File.WriteAllBytes(probe, []);
-                File.Delete(probe);
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
+            return false;
+        }
+        var dir = Path.GetDirectoryName(exePath);
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return false;
+        try
+        {
+            var probe = Path.Combine(dir, $".tessergrid-write-test-{Guid.NewGuid():N}");
+            File.WriteAllBytes(probe, []);
+            File.Delete(probe);
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -98,14 +103,15 @@ internal sealed class UpdateChecker
         SetState(new UpdateCheckState.Checking());
         try
         {
-            using var response = await Http.GetAsync(LatestReleaseApiUrl);
+            using var checkCts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var response = await Http.GetAsync(LatestReleaseApiUrl, checkCts.Token);
             if ((int)response.StatusCode == 404)
             {
                 return SetState(new UpdateCheckState.UpToDate(CurrentVersionString));
             }
             response.EnsureSuccessStatusCode();
 
-            var json = await response.Content.ReadAsStringAsync();
+            var json = await response.Content.ReadAsStringAsync(checkCts.Token);
             var isArm64 = RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
             var eval = UpdateReleaseEvaluator.EvaluateWindowsReleaseJson(json, CurrentVersionString, isArm64);
 
@@ -118,7 +124,9 @@ internal sealed class UpdateChecker
                     ReleaseUrl: info.ReleaseUrl,
                     DownloadUrl: info.DownloadUrl,
                     ExpectedSha256: info.ExpectedSha256,
-                    AssetSizeBytes: info.AssetSizeBytes));
+                    AssetSizeBytes: info.AssetSizeBytes,
+                    AssetName: info.AssetName,
+                    Sha256SumsUrl: info.Sha256SumsUrl));
             }
             if (eval.IsUpToDate)
             {
@@ -140,36 +148,49 @@ internal sealed class UpdateChecker
         UpdateCheckState.Available release,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(release.DownloadUrl) ||
-            !UpdateReleaseEvaluator.IsAllowedDownloadUrl(release.DownloadUrl))
+        if (Interlocked.CompareExchange(ref _isInstalling, 1, 0) != 0)
         {
-            SetState(new UpdateCheckState.Failed("The update download URL is not from the official TesserGrid repository."));
-            return false;
-        }
-
-        var currentExePath = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(currentExePath) || !CanInstallInPlace)
-        {
-            SetState(new UpdateCheckState.Failed("Move TesserGrid.exe to a writable folder to enable one-click in-app updates."));
             return false;
         }
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"TesserGrid-Update-{Guid.NewGuid():N}");
+        var helperLaunched = false;
         try
         {
+            if (string.IsNullOrWhiteSpace(release.DownloadUrl) ||
+                !UpdateReleaseEvaluator.IsAllowedDownloadUrl(release.DownloadUrl))
+            {
+                SetState(new UpdateCheckState.Failed("The update download URL is not from the official TesserGrid repository."));
+                return false;
+            }
+
+            var currentExePath = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(currentExePath) || !CanInstallInPlace)
+            {
+                SetState(new UpdateCheckState.Failed("Move TesserGrid.exe to a writable folder to enable one-click in-app updates."));
+                return false;
+            }
+
             Directory.CreateDirectory(tempDir);
             var zipPath = Path.Combine(tempDir, "update.zip");
 
             SetState(new UpdateCheckState.Downloading(release.TagName, 0, 0, release.AssetSizeBytes));
 
-            using (var response = await Http.GetAsync(
-                       release.DownloadUrl,
-                       HttpCompletionOption.ResponseHeadersRead,
-                       cancellationToken))
+            using (var dlTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
+                dlTimeoutCts.CancelAfter(TimeSpan.FromMinutes(10));
+                using var response = await Http.GetAsync(
+                    release.DownloadUrl,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    dlTimeoutCts.Token);
                 response.EnsureSuccessStatusCode();
-                var totalBytes = response.Content.Headers.ContentLength ?? release.AssetSizeBytes;
-                await using var netStream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                var headerLength = response.Content.Headers.ContentLength;
+                if (headerLength > UpdateReleaseEvaluator.MaxDownloadBytes)
+                {
+                    throw new InvalidOperationException("Update download exceeded the 250 MB safety limit.");
+                }
+                var totalBytes = headerLength ?? release.AssetSizeBytes;
+                await using var netStream = await response.Content.ReadAsStreamAsync(dlTimeoutCts.Token);
                 await using var fileStream = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
 
                 var buffer = new byte[65536];
@@ -177,10 +198,14 @@ internal sealed class UpdateChecker
                 double lastProgress = 0;
                 long lastBytes = 0;
                 int read;
-                while ((read = await netStream.ReadAsync(buffer, cancellationToken)) > 0)
+                while ((read = await netStream.ReadAsync(buffer, dlTimeoutCts.Token)) > 0)
                 {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                     downloaded += read;
+                    if (downloaded > UpdateReleaseEvaluator.MaxDownloadBytes)
+                    {
+                        throw new InvalidOperationException("Update download exceeded the 250 MB safety limit.");
+                    }
+                    await fileStream.WriteAsync(buffer.AsMemory(0, read), dlTimeoutCts.Token);
 
                     if (totalBytes is > 0)
                     {
@@ -207,14 +232,34 @@ internal sealed class UpdateChecker
 
             SetState(new UpdateCheckState.Installing(release.TagName));
 
+            var expectedSha256 = release.ExpectedSha256;
+            if (string.IsNullOrWhiteSpace(expectedSha256) &&
+                !string.IsNullOrWhiteSpace(release.Sha256SumsUrl) &&
+                !string.IsNullOrWhiteSpace(release.AssetName))
+            {
+                using var sumsCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                sumsCts.CancelAfter(TimeSpan.FromSeconds(20));
+                using var sumsResp = await Http.GetAsync(release.Sha256SumsUrl, sumsCts.Token);
+                if (sumsResp.IsSuccessStatusCode)
+                {
+                    var sumsText = await sumsResp.Content.ReadAsStringAsync(sumsCts.Token);
+                    expectedSha256 = UpdateReleaseEvaluator.ParseSha256SumsText(sumsText, release.AssetName);
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(expectedSha256))
+            {
+                throw new InvalidOperationException("Update SHA-256 checksum unavailable; aborting install for safety.");
+            }
+
+            var verifiedSha = expectedSha256;
             var extractedExePath = await Task.Run(() =>
             {
-                if (!string.IsNullOrWhiteSpace(release.ExpectedSha256))
+                using (var fs = File.OpenRead(zipPath))
                 {
-                    using var fs = File.OpenRead(zipPath);
                     var hash = SHA256.HashData(fs);
                     var actualHex = Convert.ToHexString(hash).ToLowerInvariant();
-                    if (!string.Equals(actualHex, release.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(actualHex, verifiedSha, StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidOperationException("Downloaded update failed SHA-256 checksum verification.");
                     }
@@ -236,16 +281,30 @@ internal sealed class UpdateChecker
                 extractedExePath,
                 currentExePath,
                 tempDir);
+            helperLaunched = true;
 
             SetState(new UpdateCheckState.Relaunching(release.TagName));
-            await Task.Delay(650, cancellationToken);
+            await Task.Delay(650, CancellationToken.None);
             return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && !helperLaunched)
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { /* ignore */ }
+            SetState(release);
+            return false;
         }
         catch (Exception ex)
         {
-            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { /* ignore */ }
+            if (!helperLaunched)
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { /* ignore */ }
+            }
             SetState(new UpdateCheckState.Failed($"Could not install update: {ex.Message}"));
             return false;
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _isInstalling, 0);
         }
     }
 
@@ -263,6 +322,10 @@ internal sealed class UpdateChecker
                 if (-not (Get-Process -Id $PidToWait -ErrorAction SilentlyContinue)) { break }
                 Start-Sleep -Milliseconds 100
             }
+            if (Get-Process -Id $PidToWait -ErrorAction SilentlyContinue) {
+                Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
+                exit 1
+            }
             $backup = "$DstExe.previous-$PID"
             if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
             try {
@@ -275,13 +338,14 @@ internal sealed class UpdateChecker
                 if (Test-Path -LiteralPath $backup) {
                     Move-Item -LiteralPath $backup -Destination $DstExe -Force -ErrorAction SilentlyContinue
                 }
+                Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
                 exit 1
             }
             Start-Process -FilePath $DstExe
             Start-Sleep -Milliseconds 300
             Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
             """;
-        File.WriteAllText(scriptPath, script);
+        File.WriteAllText(scriptPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
 
         var psi = new ProcessStartInfo
         {
@@ -296,12 +360,17 @@ internal sealed class UpdateChecker
         psi.ArgumentList.Add("Bypass");
         psi.ArgumentList.Add("-File");
         psi.ArgumentList.Add(scriptPath);
+        psi.ArgumentList.Add("-PidToWait");
         psi.ArgumentList.Add(currentPid.ToString());
+        psi.ArgumentList.Add("-SrcExe");
         psi.ArgumentList.Add(sourceExePath);
+        psi.ArgumentList.Add("-DstExe");
         psi.ArgumentList.Add(targetExePath);
+        psi.ArgumentList.Add("-TmpDir");
         psi.ArgumentList.Add(tempDir);
 
-        Process.Start(psi);
+        using var proc = Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to launch PowerShell update helper.");
     }
 
     private UpdateCheckState SetState(UpdateCheckState next)
@@ -313,7 +382,7 @@ internal sealed class UpdateChecker
 
     private static HttpClient CreateHttpClient()
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
+        var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         client.DefaultRequestHeaders.UserAgent.ParseAdd($"TesserGrid-Windows/{CurrentVersionString}");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;

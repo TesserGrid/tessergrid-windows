@@ -14,6 +14,7 @@ internal sealed class TrayIconController : IDisposable
     private readonly WinForms.NotifyIcon _notifyIcon;
     private readonly WinForms.ContextMenuStrip _menu;
     private readonly Drawing.Icon _appIcon;
+    private string _lastTooltipText = "TesserGrid";
     private bool _disposed;
 
     public TrayIconController(AppController app)
@@ -31,17 +32,42 @@ internal sealed class TrayIconController : IDisposable
             ContextMenuStrip = _menu,
         };
         _notifyIcon.DoubleClick += (_, _) => _app.OpenGridEditor();
-        _app.StateChanged += UpdateTrayTooltip;
+        _app.StateChanged += OnAppStateChanged;
         UpdateTrayTooltip();
     }
 
-    private void UpdateTrayTooltip()
+    private void OnAppStateChanged() => UpdateTrayTooltip();
+
+    private void UpdateTrayTooltip(WorkspaceInfo? knownActiveWorkspace = null)
     {
         if (_disposed) return;
+        if (!_app.Dispatcher.CheckAccess())
+        {
+            if (!_app.Dispatcher.HasShutdownStarted)
+            {
+                _app.Dispatcher.BeginInvoke(() => UpdateTrayTooltip(knownActiveWorkspace));
+            }
+            return;
+        }
+
         string text = "TesserGrid";
         if (_app.State.Settings.ShowWorkspaceNameInMenuBar)
         {
-            var label = _app.MenuBarWorkspaceLabel();
+            string? label;
+            var activeLogical = _app.Core.ActiveLogicalWorkspace;
+            if (activeLogical is not null)
+            {
+                label = activeLogical.DisplayName;
+            }
+            else if (knownActiveWorkspace is not null)
+            {
+                label = _app.Core.DisplayNameForWorkspace(knownActiveWorkspace);
+            }
+            else
+            {
+                var ws = _app.GetActiveWorkspace();
+                label = ws is not null ? _app.Core.DisplayNameForWorkspace(ws) : null;
+            }
             if (!string.IsNullOrWhiteSpace(label))
             {
                 text = $"TesserGrid — {label}";
@@ -52,12 +78,31 @@ internal sealed class TrayIconController : IDisposable
         {
             text = text[..62] + "…";
         }
-        _notifyIcon.Text = text;
+        if (!string.Equals(text, _lastTooltipText, StringComparison.Ordinal))
+        {
+            _lastTooltipText = text;
+            _notifyIcon.Text = text;
+        }
+    }
+
+    private static void DisposeToolStripItems(WinForms.ToolStripItemCollection items)
+    {
+        var snapshot = new WinForms.ToolStripItem[items.Count];
+        items.CopyTo(snapshot, 0);
+        items.Clear();
+        foreach (var item in snapshot)
+        {
+            if (item is WinForms.ToolStripDropDownItem dropDown && dropDown.HasDropDownItems)
+            {
+                DisposeToolStripItems(dropDown.DropDownItems);
+            }
+            item.Dispose();
+        }
     }
 
     private void RebuildMenu()
     {
-        _menu.Items.Clear();
+        DisposeToolStripItems(_menu.Items);
 
         var displays = _app.GetDisplays();
         var activeDisplay = _app.Core.ResolveActiveDisplay() ?? DisplayHelpers.PrimaryDisplay(displays);
@@ -66,14 +111,16 @@ internal sealed class TrayIconController : IDisposable
         var activeSpaceId = activeWorkspace?.Id;
         var activeLayout = _app.State.ResolveLayoutForWorkspace(activeDisplayId, activeSpaceId);
         var settings = _app.State.Settings;
-        var activeWorkspaceLabel = _app.ActiveWorkspaceDisplayName(activeDisplayId);
+        var logicalWorkspaces = _app.Core.LogicalWorkspaces;
+        var activeLogical = _app.Core.ActiveLogicalWorkspace;
         var customDesktopName = activeWorkspace is not null
             ? _app.Core.DisplayNameForWorkspace(activeWorkspace)
             : "Current Desktop";
-        var logicalWorkspaces = _app.Core.LogicalWorkspaces;
-        var activeLogical = _app.Core.ActiveLogicalWorkspace;
+        var activeWorkspaceLabel = activeLogical is not null
+            ? activeLogical.DisplayName
+            : (activeWorkspace is not null ? customDesktopName : null);
 
-        UpdateTrayTooltip();
+        UpdateTrayTooltip(activeWorkspace);
 
         // Workspaces switcher submenu (when App Workspaces exist)
         if (logicalWorkspaces.Count > 0)
@@ -485,7 +532,8 @@ internal sealed class TrayIconController : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _app.StateChanged -= UpdateTrayTooltip;
+        _app.StateChanged -= OnAppStateChanged;
+        DisposeToolStripItems(_menu.Items);
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _menu.Dispose();

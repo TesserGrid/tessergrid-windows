@@ -2,8 +2,9 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Updating TesserGrid"
-        Width="410"
-        Height="168"
+        Width="420"
+        MinHeight="168"
+        SizeToContent="Height"
         ResizeMode="NoResize"
         WindowStyle="SingleBorderWindow"
         Topmost="True"
@@ -20,7 +21,8 @@
                Width="52"
                Height="52"
                VerticalAlignment="Center"
-               Margin="0,0,16,0" />
+               Margin="0,0,16,0"
+               AutomationProperties.AccessibilityView="Raw" />
 
         <StackPanel Grid.Column="1" VerticalAlignment="Center">
             <TextBlock x:Name="HeadingText"
@@ -32,7 +34,7 @@
             <TextBlock x:Name="VersionText"
                        Text=""
                        FontSize="12"
-                       Opacity="0.72"
+                       Opacity="0.82"
                        Foreground="#FF171A21"
                        Margin="0,2,0,10" />
 
@@ -41,15 +43,25 @@
                          Minimum="0"
                          Maximum="100"
                          Value="0"
-                         IsIndeterminate="False"
+                         IsIndeterminate="True"
+                         AutomationProperties.Name="Update download progress"
                          Margin="0,0,0,8" />
 
             <TextBlock x:Name="StatusText"
                        Text="Preparing download…"
                        FontSize="12"
-                       Opacity="0.82"
+                       Opacity="0.86"
                        Foreground="#FF171A21"
-                       TextWrapping="Wrap" />
+                       TextWrapping="Wrap"
+                       AutomationProperties.LiveSetting="Polite" />
+
+            <Button x:Name="CancelButton"
+                    Content="Cancel"
+                    IsCancel="True"
+                    HorizontalAlignment="Right"
+                    Padding="12,4"
+                    Margin="0,10,0,0"
+                    Click="OnCancelClick" />
         </StackPanel>
     </Grid>
 </Window>

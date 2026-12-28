@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -9,6 +10,19 @@ namespace TesserGrid.App.Settings;
 
 internal sealed class ShortcutRecorderControl : Button
 {
+    private static readonly SolidColorBrush IdleBackgroundBrush = CreateFrozenBrush(Color.FromRgb(0xEE, 0xF1, 0xF6));
+    private static readonly SolidColorBrush IdleBorderBrush = CreateFrozenBrush(Color.FromRgb(0xC9, 0xD0, 0xDC));
+    private static readonly SolidColorBrush AssignedForegroundBrush = CreateFrozenBrush(Color.FromRgb(0x17, 0x1A, 0x21));
+    private static readonly SolidColorBrush UnassignedForegroundBrush = CreateFrozenBrush(Color.FromRgb(0x4B, 0x55, 0x63));
+    private static readonly SolidColorBrush RecordingForegroundBrush = CreateFrozenBrush(Color.FromRgb(0x11, 0x18, 0x27));
+    private static readonly Lazy<(SolidColorBrush Background, SolidColorBrush Border)> RecordingBrushes = new(() =>
+    {
+        var accent = SystemThemeObserver.GetAccentColor();
+        return (
+            CreateFrozenBrush(Color.FromArgb(40, accent.R, accent.G, accent.B)),
+            CreateFrozenBrush(accent));
+    });
+
     private ShortcutBinding? _binding;
     private bool _isRecording;
 
@@ -40,9 +54,17 @@ internal sealed class ShortcutRecorderControl : Button
             else StartRecording();
         };
         LostKeyboardFocus += (_, _) => StopRecording();
+        Unloaded += (_, _) => StopRecording();
         PreviewKeyDown += OnRecorderKeyDown;
 
         UpdateVisuals();
+    }
+
+    private static SolidColorBrush CreateFrozenBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
     }
 
     private void StartRecording()
@@ -112,22 +134,43 @@ internal sealed class ShortcutRecorderControl : Button
 
     private void UpdateVisuals()
     {
-        var accent = SystemThemeObserver.GetAccentColor();
+        var highContrast = SystemParameters.HighContrast;
         if (_isRecording)
         {
             Content = "Press shortcut… (Esc)";
-            Background = new SolidColorBrush(Color.FromArgb(40, accent.R, accent.G, accent.B));
-            BorderBrush = new SolidColorBrush(accent);
-            Foreground = new SolidColorBrush(Color.FromRgb(0x11, 0x18, 0x27));
+            AutomationProperties.SetHelpText(
+                this,
+                "Press a key combination with a modifier key, Escape to cancel, or Backspace to clear.");
+            if (highContrast)
+            {
+                Background = SystemColors.HighlightBrush;
+                BorderBrush = SystemColors.HighlightTextBrush;
+                Foreground = SystemColors.HighlightTextBrush;
+            }
+            else
+            {
+                var (bg, border) = RecordingBrushes.Value;
+                Background = bg;
+                BorderBrush = border;
+                Foreground = RecordingForegroundBrush;
+            }
         }
         else
         {
             Content = _binding is not null ? _binding.FormatDisplay() : "Unassigned";
-            Background = new SolidColorBrush(Color.FromRgb(0xEE, 0xF1, 0xF6));
-            BorderBrush = new SolidColorBrush(Color.FromRgb(0xC9, 0xD0, 0xDC));
-            Foreground = new SolidColorBrush(_binding is not null
-                ? Color.FromRgb(0x17, 0x1A, 0x21)
-                : Color.FromRgb(0x6B, 0x72, 0x80));
+            AutomationProperties.SetHelpText(this, "Press Enter or Space to record a keyboard shortcut.");
+            if (highContrast)
+            {
+                Background = SystemColors.ControlBrush;
+                BorderBrush = SystemColors.ControlDarkBrush;
+                Foreground = _binding is not null ? SystemColors.ControlTextBrush : SystemColors.GrayTextBrush;
+            }
+            else
+            {
+                Background = IdleBackgroundBrush;
+                BorderBrush = IdleBorderBrush;
+                Foreground = _binding is not null ? AssignedForegroundBrush : UnassignedForegroundBrush;
+            }
         }
     }
 }

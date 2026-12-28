@@ -1,3 +1,4 @@
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using TesserGrid.Core.Runtime;
@@ -36,6 +37,9 @@ internal static class Win32Interop
     public const int SW_SHOW = 5;
     public const int SW_MINIMIZE = 6;
     public const int SW_RESTORE = 9;
+
+    // Process query rights
+    public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
     // SendInput constants
     public const uint INPUT_KEYBOARD = 1;
@@ -232,6 +236,21 @@ internal static class Win32Interop
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -346,6 +365,32 @@ internal static class Win32Interop
         var n = GetClassNameW(hwnd, sb, sb.Capacity);
         return n > 0 ? sb.ToString(0, n) : string.Empty;
     }
+
+    public static string? QueryProcessExecutableName(uint pid)
+    {
+        if (pid == 0) return null;
+        var hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProcess == IntPtr.Zero) return null;
+        try
+        {
+            var sb = new StringBuilder(1024);
+            var size = (uint)sb.Capacity;
+            if (QueryFullProcessImageNameW(hProcess, 0, sb, ref size) && size > 0)
+            {
+                var fullPath = sb.ToString(0, (int)size);
+                var fileName = Path.GetFileName(fullPath);
+                return string.IsNullOrWhiteSpace(fileName) ? null : fileName;
+            }
+        }
+        finally
+        {
+            CloseHandle(hProcess);
+        }
+        return null;
+    }
+
+    public static bool HasConflictingDesktopSwitchModifiersDown() =>
+        IsKeyDown(VK_MENU) || IsKeyDown(VK_SHIFT);
 
     /// <summary>Sends Windows' built-in Win+Ctrl+Right / Win+Ctrl+Left shortcut to step between Virtual Desktops.</summary>
     public static bool SendVirtualDesktopStep(bool moveRight)

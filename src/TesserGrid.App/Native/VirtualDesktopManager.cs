@@ -26,6 +26,8 @@ internal sealed class VirtualDesktopManager
     }
 
     private readonly IVirtualDesktopManager? _comManager;
+    private readonly object _switchLock = new();
+    private CancellationTokenSource? _pendingSwitchCts;
 
     public VirtualDesktopManager()
     {
@@ -94,16 +96,50 @@ internal sealed class VirtualDesktopManager
 
         var moveRight = targetIdx > currentIdx;
         var steps = Math.Abs(targetIdx - currentIdx);
-        var ok = true;
-        for (var s = 0; s < steps; s++)
+
+        CancellationTokenSource cts;
+        lock (_switchLock)
         {
-            if (!Win32Interop.SendVirtualDesktopStep(moveRight))
+            _pendingSwitchCts?.Cancel();
+            _pendingSwitchCts?.Dispose();
+            cts = new CancellationTokenSource();
+            _pendingSwitchCts = cts;
+        }
+
+        // Pace desktop switches off the UI thread so conflicting Alt/Shift keys can release
+        // and Explorer processes each Win+Ctrl+Arrow step reliably.
+        _ = ExecuteDesktopSwitchStepsAsync(moveRight, steps, cts.Token);
+        return true;
+    }
+
+    private static async Task ExecuteDesktopSwitchStepsAsync(bool moveRight, int steps, CancellationToken ct)
+    {
+        try
+        {
+            var waitedMs = 0;
+            while (Win32Interop.HasConflictingDesktopSwitchModifiersDown() && waitedMs < 400)
             {
-                ok = false;
-                break;
+                await Task.Delay(25, ct);
+                waitedMs += 25;
+            }
+
+            for (var s = 0; s < steps; s++)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!Win32Interop.SendVirtualDesktopStep(moveRight))
+                {
+                    break;
+                }
+                if (s + 1 < steps)
+                {
+                    await Task.Delay(90, ct);
+                }
             }
         }
-        return ok;
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer desktop switch request
+        }
     }
 
     public string? GetWindowWorkspaceId(IntPtr hwnd)
