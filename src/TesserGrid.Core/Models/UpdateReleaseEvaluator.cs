@@ -1,0 +1,206 @@
+using System.Globalization;
+using System.Text.Json;
+
+namespace TesserGrid.Core.Models;
+
+public sealed record UpdateReleaseInfo(
+    string TagName,
+    SemanticVersion Version,
+    string Title,
+    string ReleaseUrl,
+    string? DownloadUrl = null,
+    string? ExpectedSha256 = null,
+    long? AssetSizeBytes = null)
+{
+    public bool CanInstallDirectly => !string.IsNullOrWhiteSpace(DownloadUrl);
+}
+
+public sealed record UpdateEvaluationResult(
+    UpdateReleaseInfo? AvailableRelease,
+    bool IsUpToDate,
+    string? ErrorMessage);
+
+public static class UpdateReleaseEvaluator
+{
+    public const string AllowedWindowsDownloadPrefix =
+        "https://github.com/TesserGrid/tessergrid-windows/releases/download/";
+
+    public static bool IsAllowedDownloadUrl(string? url, string allowedPrefix = AllowedWindowsDownloadPrefix)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        return string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
+               uri.AbsoluteUri.StartsWith(allowedPrefix, StringComparison.Ordinal);
+    }
+
+    public static string? ExtractSha256(string? digest)
+    {
+        if (string.IsNullOrWhiteSpace(digest)) return null;
+        var trimmed = digest.Trim();
+        var hex = trimmed.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+            ? trimmed["sha256:".Length..].ToLowerInvariant()
+            : trimmed.ToLowerInvariant();
+        if (hex.Length != 64) return null;
+        foreach (var ch in hex)
+        {
+            if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+            {
+                return null;
+            }
+        }
+        return hex;
+    }
+
+    public static UpdateEvaluationResult EvaluateWindowsReleaseJson(
+        string json,
+        string currentVersionString,
+        bool isArm64 = false)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return new UpdateEvaluationResult(null, false, "Could not parse release metadata from GitHub.");
+            }
+            if (root.TryGetProperty("draft", out var draftEl) && draftEl.ValueKind == JsonValueKind.True)
+            {
+                return new UpdateEvaluationResult(null, false, "Could not parse release metadata from GitHub.");
+            }
+
+            var tag = root.TryGetProperty("tag_name", out var tagEl) && tagEl.ValueKind == JsonValueKind.String
+                ? tagEl.GetString()
+                : null;
+            var htmlUrl = root.TryGetProperty("html_url", out var urlEl) && urlEl.ValueKind == JsonValueKind.String
+                ? urlEl.GetString()
+                : null;
+            var title = root.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(nameEl.GetString())
+                ? nameEl.GetString()!
+                : $"TesserGrid {tag}";
+
+            if (string.IsNullOrWhiteSpace(tag) || string.IsNullOrWhiteSpace(htmlUrl) ||
+                !SemanticVersion.TryParse(tag, out var remoteVersion))
+            {
+                return new UpdateEvaluationResult(null, false, "Could not parse release metadata from GitHub.");
+            }
+
+            var currentVersion = SemanticVersion.TryParse(currentVersionString, out var parsedCurrent)
+                ? parsedCurrent
+                : new SemanticVersion(0, 1, 0);
+
+            if (remoteVersion <= currentVersion)
+            {
+                return new UpdateEvaluationResult(null, true, null);
+            }
+
+            var preferredSuffix = isArm64 ? "-win-arm64.zip" : "-win-x64.zip";
+            string? downloadUrl = null;
+            string? expectedSha256 = null;
+            long? assetSizeBytes = null;
+
+            if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
+            {
+                JsonElement? preferred = null;
+                JsonElement? fallback = null;
+                foreach (var asset in assetsEl.EnumerateArray())
+                {
+                    if (asset.ValueKind != JsonValueKind.Object) continue;
+                    var name = asset.TryGetProperty("name", out var an) && an.ValueKind == JsonValueKind.String
+                        ? an.GetString()
+                        : null;
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+
+                    if (name.EndsWith(preferredSuffix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        preferred = asset;
+                        break;
+                    }
+                    if (fallback is null && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fallback = asset;
+                    }
+                }
+
+                var chosen = preferred ?? fallback;
+                if (chosen.HasValue)
+                {
+                    var rawUrl = chosen.Value.TryGetProperty("browser_download_url", out var dlEl) && dlEl.ValueKind == JsonValueKind.String
+                        ? dlEl.GetString()
+                        : null;
+                    if (IsAllowedDownloadUrl(rawUrl, AllowedWindowsDownloadPrefix))
+                    {
+                        downloadUrl = rawUrl;
+                    }
+                    if (chosen.Value.TryGetProperty("digest", out var digEl) && digEl.ValueKind == JsonValueKind.String)
+                    {
+                        expectedSha256 = ExtractSha256(digEl.GetString());
+                    }
+                    if (chosen.Value.TryGetProperty("size", out var szEl) && szEl.ValueKind == JsonValueKind.Number && szEl.TryGetInt64(out var sz) && sz > 0)
+                    {
+                        assetSizeBytes = sz;
+                    }
+                }
+            }
+
+            var info = new UpdateReleaseInfo(
+                TagName: tag,
+                Version: remoteVersion,
+                Title: title,
+                ReleaseUrl: htmlUrl,
+                DownloadUrl: downloadUrl,
+                ExpectedSha256: expectedSha256,
+                AssetSizeBytes: assetSizeBytes);
+
+            return new UpdateEvaluationResult(info, false, null);
+        }
+        catch (Exception ex)
+        {
+            return new UpdateEvaluationResult(null, false, $"Could not parse release metadata: {ex.Message}");
+        }
+    }
+
+    public static string FormatByteCount(long bytes)
+    {
+        var clamped = Math.Max(0, bytes);
+        if (clamped >= 1_000_000_000)
+        {
+            return string.Format(CultureInfo.InvariantCulture, "{0:0.00} GB", clamped / 1_000_000_000.0);
+        }
+        if (clamped >= 1_000_000)
+        {
+            return string.Format(CultureInfo.InvariantCulture, "{0:0.0} MB", clamped / 1_000_000.0);
+        }
+        if (clamped >= 1_000)
+        {
+            return string.Format(CultureInfo.InvariantCulture, "{0:0} KB", clamped / 1_000.0);
+        }
+        return $"{clamped} B";
+    }
+
+    public static string FormatDownloadProgress(string tagName, double? progress, long downloadedBytes, long? totalBytes)
+    {
+        if (totalBytes is > 0)
+        {
+            var ratio = progress ?? Math.Clamp((double)downloadedBytes / totalBytes.Value, 0.0, 1.0);
+            var pct = (int)Math.Round(ratio * 100.0);
+            return $"Downloading {tagName}… {FormatByteCount(downloadedBytes)} of {FormatByteCount(totalBytes.Value)} ({pct}%)";
+        }
+        if (downloadedBytes > 0)
+        {
+            return $"Downloading {tagName}… {FormatByteCount(downloadedBytes)}";
+        }
+        if (progress.HasValue)
+        {
+            var pct = (int)Math.Round(Math.Clamp(progress.Value, 0.0, 1.0) * 100.0);
+            return $"Downloading {tagName}… {pct}%";
+        }
+        return $"Downloading {tagName}…";
+    }
+
+    public static string FormatInstallingMessage(string tagName) =>
+        $"Verifying & installing {tagName}…";
+
+    public static string FormatRelaunchingMessage() =>
+        "Relaunching TesserGrid…";
+}

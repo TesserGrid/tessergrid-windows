@@ -133,7 +133,7 @@ public partial class GridEditorWindow : Window
         var ws = _app.GetActiveWorkspace(display.Id);
         _targetSpaceId = ws?.Id;
         var layout = _app.State.ResolveLayoutForWorkspace(display.Id, _targetSpaceId);
-        _session.LoadDisplay(display, layout, ws?.Name);
+        _session.LoadDisplay(display, layout, ws is not null ? _app.Core.DisplayNameForWorkspace(ws) : null);
         PositionOnTargetDisplay();
         RefreshAllUi();
     }

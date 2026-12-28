@@ -9,15 +9,28 @@ internal sealed class HotkeyManager : IDisposable
 
     private readonly HwndSource _messageWindow;
     private readonly Dictionary<int, ShortcutAction> _idToAction = new();
+    private readonly Dictionary<int, string> _idToWorkspaceId = new();
+    private readonly Dictionary<int, string> _idToSpaceId = new();
     private readonly HashSet<ShortcutAction> _failedActions = [];
+    private readonly HashSet<string> _failedWorkspaceIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _failedSpaceIds = new(StringComparer.Ordinal);
+
     private IReadOnlyDictionary<ShortcutAction, ShortcutBinding> _currentBindings =
         new Dictionary<ShortcutAction, ShortcutBinding>();
+    private IReadOnlyDictionary<string, ShortcutBinding> _currentWorkspaceBindings =
+        new Dictionary<string, ShortcutBinding>(StringComparer.Ordinal);
+    private IReadOnlyDictionary<string, ShortcutBinding> _currentSpaceBindings =
+        new Dictionary<string, ShortcutBinding>(StringComparer.Ordinal);
     private bool _isPaused;
     private bool _disposed;
 
     public event Action<ShortcutAction>? ShortcutTriggered;
+    public event Action<string>? WorkspaceShortcutTriggered;
+    public event Action<string>? SpaceShortcutTriggered;
 
     public IReadOnlySet<ShortcutAction> FailedActions => _failedActions;
+    public IReadOnlySet<string> FailedWorkspaceIds => _failedWorkspaceIds;
+    public IReadOnlySet<string> FailedSpaceIds => _failedSpaceIds;
 
     public HotkeyManager()
     {
@@ -31,9 +44,19 @@ internal sealed class HotkeyManager : IDisposable
         _messageWindow.AddHook(WndProc);
     }
 
-    public void ApplyBindings(IReadOnlyDictionary<ShortcutAction, ShortcutBinding> bindings)
+    public void ApplyBindings(
+        IReadOnlyDictionary<ShortcutAction, ShortcutBinding> bindings,
+        IReadOnlyDictionary<string, ShortcutBinding>? workspaceBindings = null,
+        IReadOnlyDictionary<string, ShortcutBinding>? spaceBindings = null)
     {
         _currentBindings = new Dictionary<ShortcutAction, ShortcutBinding>(bindings);
+        _currentWorkspaceBindings = workspaceBindings is not null
+            ? new Dictionary<string, ShortcutBinding>(workspaceBindings, StringComparer.Ordinal)
+            : new Dictionary<string, ShortcutBinding>(StringComparer.Ordinal);
+        _currentSpaceBindings = spaceBindings is not null
+            ? new Dictionary<string, ShortcutBinding>(spaceBindings, StringComparer.Ordinal)
+            : new Dictionary<string, ShortcutBinding>(StringComparer.Ordinal);
+
         if (!_isPaused)
         {
             ReRegisterAll();
@@ -58,6 +81,8 @@ internal sealed class HotkeyManager : IDisposable
     {
         UnregisterAll();
         _failedActions.Clear();
+        _failedWorkspaceIds.Clear();
+        _failedSpaceIds.Clear();
 
         var hwnd = _messageWindow.Handle;
         if (hwnd == IntPtr.Zero) return;
@@ -84,6 +109,48 @@ internal sealed class HotkeyManager : IDisposable
                 _failedActions.Add(action);
             }
         }
+
+        foreach (var (workspaceId, binding) in _currentWorkspaceBindings)
+        {
+            var vk = binding.ToWin32VirtualKey();
+            var mods = binding.Modifiers.ToWin32Modifiers();
+            if (vk == 0 || mods == 0)
+            {
+                _failedWorkspaceIds.Add(workspaceId);
+                continue;
+            }
+
+            var id = nextId++;
+            if (Win32Interop.RegisterHotKey(hwnd, id, mods | Win32Interop.MOD_NOREPEAT, vk))
+            {
+                _idToWorkspaceId[id] = workspaceId;
+            }
+            else
+            {
+                _failedWorkspaceIds.Add(workspaceId);
+            }
+        }
+
+        foreach (var (spaceId, binding) in _currentSpaceBindings)
+        {
+            var vk = binding.ToWin32VirtualKey();
+            var mods = binding.Modifiers.ToWin32Modifiers();
+            if (vk == 0 || mods == 0)
+            {
+                _failedSpaceIds.Add(spaceId);
+                continue;
+            }
+
+            var id = nextId++;
+            if (Win32Interop.RegisterHotKey(hwnd, id, mods | Win32Interop.MOD_NOREPEAT, vk))
+            {
+                _idToSpaceId[id] = spaceId;
+            }
+            else
+            {
+                _failedSpaceIds.Add(spaceId);
+            }
+        }
     }
 
     private void UnregisterAll()
@@ -91,12 +158,13 @@ internal sealed class HotkeyManager : IDisposable
         var hwnd = _messageWindow.Handle;
         if (hwnd != IntPtr.Zero)
         {
-            foreach (var id in _idToAction.Keys)
-            {
-                Win32Interop.UnregisterHotKey(hwnd, id);
-            }
+            foreach (var id in _idToAction.Keys) Win32Interop.UnregisterHotKey(hwnd, id);
+            foreach (var id in _idToWorkspaceId.Keys) Win32Interop.UnregisterHotKey(hwnd, id);
+            foreach (var id in _idToSpaceId.Keys) Win32Interop.UnregisterHotKey(hwnd, id);
         }
         _idToAction.Clear();
+        _idToWorkspaceId.Clear();
+        _idToSpaceId.Clear();
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -108,6 +176,16 @@ internal sealed class HotkeyManager : IDisposable
             {
                 handled = true;
                 ShortcutTriggered?.Invoke(action);
+            }
+            else if (_idToWorkspaceId.TryGetValue(id, out var workspaceId))
+            {
+                handled = true;
+                WorkspaceShortcutTriggered?.Invoke(workspaceId);
+            }
+            else if (_idToSpaceId.TryGetValue(id, out var spaceId))
+            {
+                handled = true;
+                SpaceShortcutTriggered?.Invoke(spaceId);
             }
         }
         return IntPtr.Zero;

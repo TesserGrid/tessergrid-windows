@@ -56,6 +56,11 @@ public interface IPlatformAdapter
     void FlashSnapFeedback(DisplayInfo display, GridLayout layout, SnapTarget target);
     void FlashToast(DisplayInfo display, string title, string subtitle);
     void ToggleGridEditor(DisplayInfo display, string? spaceId);
+    bool SwitchToWorkspace(string spaceId) => false;
+    void ApplyWorkspaceAppVisibility(
+        IReadOnlySet<string> assignedAppIds,
+        bool hideOtherApps,
+        IReadOnlySet<string> excludedAppIds) { }
 }
 
 public static class DisplayHelpers
@@ -180,9 +185,237 @@ public sealed class TesserGridController
     public WorkspaceState State => _state;
     public List<GridLayout> DefaultLayouts => GridLayout.GetDefaultLayouts(_state.Layouts);
     public List<GridLayout> CustomLayouts => GridLayout.GetCustomLayouts(_state.Layouts);
+    public IReadOnlyList<LogicalWorkspace> LogicalWorkspaces => _state.LogicalWorkspaces;
+    public LogicalWorkspace? ActiveLogicalWorkspace =>
+        string.IsNullOrWhiteSpace(_state.ActiveLogicalWorkspaceId)
+            ? null
+            : _state.LogicalWorkspaces.FirstOrDefault(w => string.Equals(w.Id, _state.ActiveLogicalWorkspaceId, StringComparison.Ordinal));
     public bool IsGridEditorOpen { get; private set; }
     public bool IsMoveDragActive => _moveDrag is not null && !_moveDrag.IsCancelled;
     public bool IsResizeDragActive => _resizeDrag is not null;
+
+    public string DisplayNameForWorkspace(WorkspaceInfo workspace) =>
+        _state.CustomNameForSpace(workspace.Id) ?? workspace.Name;
+
+    public string? ActiveWorkspaceDisplayName(string? displayId = null)
+    {
+        var logical = ActiveLogicalWorkspace;
+        if (logical is not null) return logical.DisplayName;
+        var resolvedDisplayId = displayId ?? ResolveActiveDisplay()?.Id;
+        var ws = _adapter.GetActiveWorkspace(resolvedDisplayId);
+        return ws is not null ? DisplayNameForWorkspace(ws) : null;
+    }
+
+    public string? MenuBarWorkspaceLabel()
+    {
+        var logical = ActiveLogicalWorkspace;
+        if (logical is not null) return logical.DisplayName;
+
+        var ordered = DisplayHelpers.OrderedDisplays(_adapter.GetDisplays());
+        if (ordered.Count == 0) return ActiveWorkspaceDisplayName();
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var labels = new List<string>();
+        foreach (var display in ordered)
+        {
+            var ws = _adapter.GetActiveWorkspace(display.Id);
+            if (ws is null || !seen.Add(ws.Id)) continue;
+            labels.Add(DisplayNameForWorkspace(ws));
+        }
+        return labels.Count > 0 ? string.Join(" · ", labels) : ActiveWorkspaceDisplayName();
+    }
+
+    public void SetCustomSpaceName(string spaceId, string? name)
+    {
+        var next = _state.SetCustomSpaceName(spaceId, name);
+        if (ReferenceEquals(next, _state)) return;
+        _state = next;
+        _adapter.PersistState(_state);
+    }
+
+    public void SetSpaceShortcut(string spaceId, ShortcutBinding? binding)
+    {
+        var next = _state;
+        if (binding is not null)
+        {
+            next = next.RemoveDuplicateShortcuts(binding, excludingSpaceId: spaceId);
+        }
+        next = next.SetSpaceShortcut(spaceId, binding);
+        _state = next;
+        _adapter.PersistState(_state);
+    }
+
+    public void SetShortcut(ShortcutAction action, ShortcutBinding? binding)
+    {
+        var next = _state;
+        if (binding is not null)
+        {
+            next = next.RemoveDuplicateShortcuts(binding, excludingAction: action);
+        }
+        var map = new Dictionary<ShortcutAction, ShortcutBinding>(next.Settings.Shortcuts);
+        if (binding is null) map.Remove(action);
+        else map[action] = binding;
+        _state = next with { Settings = next.Settings with { Shortcuts = map } };
+        _adapter.PersistState(_state);
+    }
+
+    public LogicalWorkspace CreateLogicalWorkspace(
+        string name,
+        string? symbolName = null,
+        string? layoutId = null,
+        IEnumerable<string>? assignedAppIdentifiers = null,
+        bool hideOtherApps = true,
+        ShortcutBinding? shortcut = null)
+    {
+        var workspace = LogicalWorkspace.Create(
+            name: name,
+            symbolName: symbolName,
+            layoutId: layoutId,
+            assignedAppIdentifiers: assignedAppIdentifiers,
+            hideOtherApps: hideOtherApps,
+            shortcut: shortcut);
+        var next = _state;
+        if (workspace.Shortcut is not null)
+        {
+            next = next.RemoveDuplicateShortcuts(workspace.Shortcut, excludingWorkspaceId: workspace.Id);
+        }
+        next = next.UpsertLogicalWorkspace(workspace);
+        _state = next;
+        _adapter.PersistState(_state);
+        return _state.LogicalWorkspaces.FirstOrDefault(w => string.Equals(w.Id, workspace.Id, StringComparison.Ordinal)) ?? workspace;
+    }
+
+    public void UpdateLogicalWorkspace(LogicalWorkspace workspace)
+    {
+        var next = _state;
+        if (workspace.Shortcut is not null)
+        {
+            next = next.RemoveDuplicateShortcuts(workspace.Shortcut, excludingWorkspaceId: workspace.Id);
+        }
+        next = next.UpsertLogicalWorkspace(workspace);
+        _state = next;
+        _adapter.PersistState(_state);
+    }
+
+    public void SetLogicalWorkspaceShortcut(string workspaceId, ShortcutBinding? binding)
+    {
+        var existing = _state.LogicalWorkspaces.FirstOrDefault(w => string.Equals(w.Id, workspaceId, StringComparison.Ordinal));
+        if (existing is null) return;
+        var next = _state;
+        if (binding is not null)
+        {
+            next = next.RemoveDuplicateShortcuts(binding, excludingWorkspaceId: workspaceId);
+        }
+        next = next.UpsertLogicalWorkspace(existing with { Shortcut = binding });
+        _state = next;
+        _adapter.PersistState(_state);
+    }
+
+    public bool DeleteLogicalWorkspace(string workspaceId)
+    {
+        var next = _state.DeleteLogicalWorkspace(workspaceId);
+        if (next is null) return false;
+        _state = next;
+        _adapter.PersistState(_state);
+        return true;
+    }
+
+    public void ClearActiveLogicalWorkspace()
+    {
+        var next = _state.SetActiveLogicalWorkspace(null);
+        if (ReferenceEquals(next, _state)) return;
+        _state = next;
+        _adapter.PersistState(_state);
+    }
+
+    public bool ActivateLogicalWorkspace(string workspaceId, bool showFeedback = true)
+    {
+        var workspace = _state.LogicalWorkspaces.FirstOrDefault(w => string.Equals(w.Id, workspaceId, StringComparison.Ordinal));
+        if (workspace is null) return false;
+
+        var targetDisplay = ResolveActiveDisplay();
+        _state = _state.SetActiveLogicalWorkspace(workspace.Id);
+
+        GridLayout? appliedLayout = null;
+        if (!string.IsNullOrWhiteSpace(workspace.LayoutId))
+        {
+            var matched = _state.Layouts.FirstOrDefault(l => string.Equals(l.Id, workspace.LayoutId, StringComparison.Ordinal));
+            if (matched is not null)
+            {
+                appliedLayout = matched;
+                var spaceId = targetDisplay is not null ? _adapter.GetActiveWorkspace(targetDisplay.Id)?.Id : null;
+                SelectLayout(matched.Id, targetDisplay?.Id, spaceId);
+            }
+            else
+            {
+                _adapter.PersistState(_state);
+            }
+        }
+        else
+        {
+            _adapter.PersistState(_state);
+        }
+
+        if (workspace.AssignedAppIdentifiers.Count > 0)
+        {
+            var assigned = new HashSet<string>(workspace.AssignedAppIdentifiers, StringComparer.OrdinalIgnoreCase);
+            var excluded = new HashSet<string>(_state.Settings.ExcludedAppIdentifiers, StringComparer.OrdinalIgnoreCase);
+            _adapter.ApplyWorkspaceAppVisibility(assigned, workspace.HideOtherApps, excluded);
+        }
+
+        if (showFeedback && targetDisplay is not null)
+        {
+            var parts = new List<string>();
+            if (appliedLayout is not null) parts.Add(appliedLayout.Name);
+            if (workspace.AssignedAppIdentifiers.Count > 0)
+            {
+                parts.Add(workspace.AssignedAppIdentifiers.Count == 1
+                    ? "1 app"
+                    : $"{workspace.AssignedAppIdentifiers.Count} apps");
+            }
+            _adapter.FlashToast(targetDisplay, workspace.DisplayName, string.Join(" • ", parts));
+        }
+
+        return true;
+    }
+
+    public bool SwitchToDesktopWorkspace(string spaceId, bool showFeedback = true)
+    {
+        if (_state.ActiveLogicalWorkspaceId is not null)
+        {
+            _state = _state.SetActiveLogicalWorkspace(null);
+            _adapter.PersistState(_state);
+        }
+
+        var targetDisplay = ResolveActiveDisplay();
+        var activeWs = _adapter.GetActiveWorkspace(targetDisplay?.Id);
+        var allWs = _adapter.GetWorkspaces(targetDisplay?.Id);
+        var targetWs = allWs.FirstOrDefault(w => string.Equals(w.Id, spaceId, StringComparison.Ordinal))
+                       ?? (string.Equals(activeWs?.Id, spaceId, StringComparison.Ordinal) ? activeWs : null);
+
+        if (string.Equals(activeWs?.Id, spaceId, StringComparison.Ordinal))
+        {
+            if (showFeedback && targetDisplay is not null)
+            {
+                var title = targetWs is not null
+                    ? DisplayNameForWorkspace(targetWs)
+                    : (_state.CustomNameForSpace(spaceId) ?? "Desktop");
+                _adapter.FlashToast(targetDisplay, title, "Already active");
+            }
+            return true;
+        }
+
+        var switched = _adapter.SwitchToWorkspace(spaceId);
+        if (switched && showFeedback && targetDisplay is not null)
+        {
+            var title = targetWs is not null
+                ? DisplayNameForWorkspace(targetWs)
+                : (_state.CustomNameForSpace(spaceId) ?? "Desktop");
+            var layout = _state.ResolveLayoutForWorkspace(targetDisplay.Id, spaceId);
+            _adapter.FlashToast(targetDisplay, title, layout.Name);
+        }
+        return switched;
+    }
 
     public void SetGridEditorOpen(bool open) => IsGridEditorOpen = open;
 
@@ -379,7 +612,8 @@ public sealed class TesserGridController
         SelectLayout(next.Id, display.Id, ws?.Id);
         if (showFeedback)
         {
-            var prefix = !string.IsNullOrEmpty(ws?.Name) ? $"{ws.Name} • " : "";
+            var label = ActiveWorkspaceDisplayName(display.Id);
+            var prefix = !string.IsNullOrEmpty(label) ? $"{label} • " : "";
             var summary = next.IsMosaic
                 ? $"Dynamic Mosaic • {next.SummaryLabel}"
                 : $"{next.RowCount} rows × {next.ColumnCount} columns";
@@ -606,7 +840,7 @@ public sealed class TesserGridController
                 isSweeping,
                 s.DragTrigger,
                 sweepLabel,
-                ws?.Name,
+                ActiveWorkspaceDisplayName(display.Id),
                 s.LockGridLayout));
         }
     }

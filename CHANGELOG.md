@@ -2,6 +2,16 @@
 
 All notable changes to **TesserGrid for Windows** will be documented in this file.
 
+## [0.2.0] - 2026-12-28
+
+### Added
+- **Hybrid Named Workspaces & Virtual Desktops (macOS v0.2.0 Parity)**: Added a new **Workspaces** tab in Settings combining two complementary workflows:
+  - **App Workspaces (`LogicalWorkspace`)**: Create named contexts (with starter templates like *Work* `Alt+W` and *Comms* `Alt+C`) pairing an icon, optional grid layout, optional pinned apps (with optional *Hide other apps on switch* focus mode minimizing non-assigned windows via Win32), and a 1-keystroke global hotkey with zero Virtual Desktop switch delay.
+  - **Virtual Desktops (Custom Names & Shortcuts)**: Rename your Windows Virtual Desktops (replacing generic `Desktop 1 / Desktop 2` labels across the System Tray, Drag-to-Snap HUD, Grid Editor, and Settings) and assign optional global Win32 hotkeys to jump straight to them.
+- **Multi-Monitor System Tray Workspace Indicator & Switcher**: Added a **Show Active Workspace Name in System Tray Tooltip** option displaying the active App Workspace or every monitor's active Desktop side by side (e.g., `Work · Docs`) in left-to-right display order, plus a **Workspaces** switcher submenu in the System Tray menu.
+- **One-Click Install & Relaunch with Progress Popup**: Upgraded the update checker to download the matching `win-x64` / `win-arm64` portable ZIP with a dedicated WPF progress popup (live download loading bar, byte/percentage status, SHA-256 verification, and a **Relaunching TesserGrid…** message) before atomically swapping and relaunching `TesserGrid.exe`.
+- **Schema v3 Persistence & Test Coverage**: Persisted custom Virtual Desktop names, Desktop shortcuts, App Workspaces, and indicator preferences with backwards-compatible v1/v2 JSON migration, verbatim macOS/Linux v0.2.0 JSON interop, safe layout deletion, stale desktop pruning, cross-shortcut conflict deduplication & detection, and expanded `TesserGrid.Core.Tests` (`WorkspacesV3Tests`).
+
 ## [0.1.1] - 2026-12-26
 
 ### Fixed

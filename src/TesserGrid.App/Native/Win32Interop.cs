@@ -33,7 +33,17 @@ internal static class Win32Interop
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
 
     // ShowWindow commands
+    public const int SW_SHOW = 5;
+    public const int SW_MINIMIZE = 6;
     public const int SW_RESTORE = 9;
+
+    // SendInput constants
+    public const uint INPUT_KEYBOARD = 1;
+    public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+    public const uint KEYEVENTF_KEYUP = 0x0002;
+    public const ushort VK_LEFT = 0x25;
+    public const ushort VK_RIGHT = 0x27;
+    public const ushort VK_LCONTROL = 0xA2;
 
     // GetAncestor flags
     public const uint GA_ROOT = 2;
@@ -88,6 +98,50 @@ internal static class Win32Interop
     {
         public int X;
         public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct INPUT
+    {
+        public uint type;
+        public InputUnion u;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct InputUnion
+    {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+        [FieldOffset(0)] public HARDWAREINPUT hi;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSEINPUT
+    {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct KEYBDINPUT
+    {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct HARDWAREINPUT
+    {
+        public uint uMsg;
+        public ushort wParamL;
+        public ushort wParamH;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -175,6 +229,13 @@ internal static class Win32Interop
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
@@ -285,4 +346,36 @@ internal static class Win32Interop
         var n = GetClassNameW(hwnd, sb, sb.Capacity);
         return n > 0 ? sb.ToString(0, n) : string.Empty;
     }
+
+    /// <summary>Sends Windows' built-in Win+Ctrl+Right / Win+Ctrl+Left shortcut to step between Virtual Desktops.</summary>
+    public static bool SendVirtualDesktopStep(bool moveRight)
+    {
+        var arrowVk = moveRight ? VK_RIGHT : VK_LEFT;
+        var inputs = new INPUT[]
+        {
+            MakeKeyInput((ushort)VK_LWIN, KEYEVENTF_EXTENDEDKEY),
+            MakeKeyInput(VK_LCONTROL, 0),
+            MakeKeyInput(arrowVk, KEYEVENTF_EXTENDEDKEY),
+            MakeKeyInput(arrowVk, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+            MakeKeyInput(VK_LCONTROL, KEYEVENTF_KEYUP),
+            MakeKeyInput((ushort)VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+        };
+        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length;
+    }
+
+    private static INPUT MakeKeyInput(ushort vk, uint flags) => new()
+    {
+        type = INPUT_KEYBOARD,
+        u = new InputUnion
+        {
+            ki = new KEYBDINPUT
+            {
+                wVk = vk,
+                wScan = 0,
+                dwFlags = flags,
+                time = 0,
+                dwExtraInfo = IntPtr.Zero,
+            },
+        },
+    };
 }

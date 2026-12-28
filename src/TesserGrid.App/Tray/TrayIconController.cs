@@ -1,5 +1,6 @@
 using Drawing = System.Drawing;
 using WinForms = System.Windows.Forms;
+using TesserGrid.App.Native;
 using TesserGrid.App.State;
 using TesserGrid.Core.Geometry;
 using TesserGrid.Core.Models;
@@ -30,6 +31,28 @@ internal sealed class TrayIconController : IDisposable
             ContextMenuStrip = _menu,
         };
         _notifyIcon.DoubleClick += (_, _) => _app.OpenGridEditor();
+        _app.StateChanged += UpdateTrayTooltip;
+        UpdateTrayTooltip();
+    }
+
+    private void UpdateTrayTooltip()
+    {
+        if (_disposed) return;
+        string text = "TesserGrid";
+        if (_app.State.Settings.ShowWorkspaceNameInMenuBar)
+        {
+            var label = _app.MenuBarWorkspaceLabel();
+            if (!string.IsNullOrWhiteSpace(label))
+            {
+                text = $"TesserGrid — {label}";
+            }
+        }
+        // WinForms NotifyIcon.Text enforces a 63-character maximum
+        if (text.Length > 63)
+        {
+            text = text[..62] + "…";
+        }
+        _notifyIcon.Text = text;
     }
 
     private void RebuildMenu()
@@ -43,9 +66,57 @@ internal sealed class TrayIconController : IDisposable
         var activeSpaceId = activeWorkspace?.Id;
         var activeLayout = _app.State.ResolveLayoutForWorkspace(activeDisplayId, activeSpaceId);
         var settings = _app.State.Settings;
+        var activeWorkspaceLabel = _app.ActiveWorkspaceDisplayName(activeDisplayId);
+        var customDesktopName = activeWorkspace is not null
+            ? _app.Core.DisplayNameForWorkspace(activeWorkspace)
+            : "Current Desktop";
+        var logicalWorkspaces = _app.Core.LogicalWorkspaces;
+        var activeLogical = _app.Core.ActiveLogicalWorkspace;
+
+        UpdateTrayTooltip();
+
+        // Workspaces switcher submenu (when App Workspaces exist)
+        if (logicalWorkspaces.Count > 0)
+        {
+            var wsMenuTitle = activeLogical is not null
+                ? $"Workspace: {activeLogical.DisplayName}"
+                : "Workspaces";
+            var wsMenu = new WinForms.ToolStripMenuItem(wsMenuTitle);
+            foreach (var workspace in logicalWorkspaces)
+            {
+                var isActive = activeLogical is not null &&
+                               string.Equals(activeLogical.Id, workspace.Id, StringComparison.Ordinal);
+                var shortcutSuffix = workspace.Shortcut is not null
+                    ? $"  {workspace.Shortcut.FormatDisplay()}"
+                    : "";
+                var item = new WinForms.ToolStripMenuItem($"{workspace.DisplayName}{shortcutSuffix}")
+                {
+                    Checked = isActive,
+                };
+                var capturedId = workspace.Id;
+                item.Click += (_, _) => _app.ActivateLogicalWorkspace(capturedId, showFeedback: true);
+                wsMenu.DropDownItems.Add(item);
+            }
+
+            if (activeLogical is not null)
+            {
+                wsMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+                var clearActiveItem = new WinForms.ToolStripMenuItem("Clear Active App Workspace");
+                clearActiveItem.Click += (_, _) => _app.ClearActiveLogicalWorkspace();
+                wsMenu.DropDownItems.Add(clearActiveItem);
+            }
+
+            wsMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+            var manageWsItem = new WinForms.ToolStripMenuItem("Manage Workspaces…");
+            manageWsItem.Click += (_, _) => _app.OpenSettings(SettingsTab.Workspaces);
+            wsMenu.DropDownItems.Add(manageWsItem);
+
+            _menu.Items.Add(wsMenu);
+            _menu.Items.Add(new WinForms.ToolStripSeparator());
+        }
 
         // Status header
-        var wsPrefix = !string.IsNullOrWhiteSpace(activeWorkspace?.Name) ? $"{activeWorkspace.Name} • " : "";
+        var wsPrefix = !string.IsNullOrWhiteSpace(activeWorkspaceLabel) ? $"{activeWorkspaceLabel} • " : "";
         var lockTag = settings.LockGridLayout ? " 🔒" : "";
         var header = new WinForms.ToolStripMenuItem($"{wsPrefix}{activeLayout.Name} ({activeLayout.SummaryLabel}){lockTag}")
         {
@@ -58,6 +129,13 @@ internal sealed class TrayIconController : IDisposable
         var editItem = new WinForms.ToolStripMenuItem("Edit Grid Layout…");
         editItem.Click += (_, _) => _app.OpenGridEditor(activeDisplay, activeSpaceId);
         _menu.Items.Add(editItem);
+
+        if (logicalWorkspaces.Count == 0)
+        {
+            var configureWsItem = new WinForms.ToolStripMenuItem("Configure Workspaces…");
+            configureWsItem.Click += (_, _) => _app.OpenSettings(SettingsTab.Workspaces);
+            _menu.Items.Add(configureWsItem);
+        }
 
         // Switch Layout submenu (grouped Default / Custom)
         var switchMenu = new WinForms.ToolStripMenuItem("Switch Layout");
@@ -104,8 +182,7 @@ internal sealed class TrayIconController : IDisposable
 
             if (_app.State.HasWorkspaceAssignment(activeDisplayId, activeSpaceId))
             {
-                var wsName = activeWorkspace?.Name ?? "Current Desktop";
-                var clearOverride = new WinForms.ToolStripMenuItem($"Use Monitor Default on {wsName}");
+                var clearOverride = new WinForms.ToolStripMenuItem($"Use Monitor Default on {customDesktopName}");
                 clearOverride.Click += (_, _) => _app.Core.ClearWorkspaceOverride(activeDisplayId, activeSpaceId);
                 switchMenu.DropDownItems.Add(clearOverride);
             }
@@ -230,9 +307,35 @@ internal sealed class TrayIconController : IDisposable
         _menu.Items.Add(new WinForms.ToolStripSeparator());
 
         // App actions
-        var updateItem = new WinForms.ToolStripMenuItem("Check for Updates…");
-        updateItem.Click += (_, _) => _ = _app.CheckForUpdatesInteractiveAsync(showDialogWhenUpToDate: true);
-        _menu.Items.Add(updateItem);
+        switch (_app.UpdateChecker.State)
+        {
+            case UpdateCheckState.Downloading dl:
+                _menu.Items.Add(new WinForms.ToolStripMenuItem($"Downloading {dl.TagName}…") { Enabled = false });
+                break;
+            case UpdateCheckState.Installing inst:
+                _menu.Items.Add(new WinForms.ToolStripMenuItem($"Installing {inst.TagName}…") { Enabled = false });
+                break;
+            case UpdateCheckState.Relaunching:
+                _menu.Items.Add(new WinForms.ToolStripMenuItem("Relaunching TesserGrid…") { Enabled = false });
+                break;
+            case UpdateCheckState.Available avail when avail.CanInstallDirectly && UpdateChecker.CanInstallInPlace:
+                var installItem = new WinForms.ToolStripMenuItem($"Install Update ({avail.TagName}) & Relaunch");
+                var capturedAvail = avail;
+                installItem.Click += (_, _) => _ = _app.InstallAvailableUpdateAsync(capturedAvail, showErrorDialog: true);
+                _menu.Items.Add(installItem);
+                break;
+            case UpdateCheckState.Available avail:
+                var openReleaseItem = new WinForms.ToolStripMenuItem($"Update Available ({avail.TagName})…");
+                var releaseUrl = avail.ReleaseUrl;
+                openReleaseItem.Click += (_, _) => AppController.OpenUrl(releaseUrl);
+                _menu.Items.Add(openReleaseItem);
+                break;
+            default:
+                var updateItem = new WinForms.ToolStripMenuItem("Check for Updates…");
+                updateItem.Click += (_, _) => _ = _app.CheckForUpdatesInteractiveAsync(showDialogWhenUpToDate: true);
+                _menu.Items.Add(updateItem);
+                break;
+        }
 
         var aboutItem = new WinForms.ToolStripMenuItem("About TesserGrid");
         aboutItem.Click += (_, _) => _app.OpenSettings(SettingsTab.About);
@@ -382,6 +485,7 @@ internal sealed class TrayIconController : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _app.StateChanged -= UpdateTrayTooltip;
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _menu.Dispose();

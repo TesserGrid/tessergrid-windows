@@ -72,6 +72,40 @@ internal sealed class VirtualDesktopManager
         return all.FirstOrDefault(w => w.IsCurrent) ?? all.FirstOrDefault();
     }
 
+    public bool SwitchToWorkspace(string spaceId)
+    {
+        var all = GetWorkspaces();
+        var targetIdx = -1;
+        var currentIdx = -1;
+        for (var i = 0; i < all.Count; i++)
+        {
+            if (string.Equals(all[i].Id, spaceId, StringComparison.OrdinalIgnoreCase))
+            {
+                targetIdx = i;
+            }
+            if (all[i].IsCurrent)
+            {
+                currentIdx = i;
+            }
+        }
+        if (targetIdx < 0) return false;
+        if (currentIdx < 0) currentIdx = 0;
+        if (targetIdx == currentIdx) return true;
+
+        var moveRight = targetIdx > currentIdx;
+        var steps = Math.Abs(targetIdx - currentIdx);
+        var ok = true;
+        for (var s = 0; s < steps; s++)
+        {
+            if (!Win32Interop.SendVirtualDesktopStep(moveRight))
+            {
+                ok = false;
+                break;
+            }
+        }
+        return ok;
+    }
+
     public string? GetWindowWorkspaceId(IntPtr hwnd)
     {
         if (_comManager is null || hwnd == IntPtr.Zero) return null;

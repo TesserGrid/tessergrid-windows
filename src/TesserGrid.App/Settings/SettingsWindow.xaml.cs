@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
 using TesserGrid.App.Native;
@@ -37,6 +38,30 @@ public partial class SettingsWindow : Window
         public override string ToString() => Label;
     }
 
+    private sealed record SymbolDropdownItem(string Symbol, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    private sealed record WorkspaceLayoutDropdownItem(string Label, string? LayoutId)
+    {
+        public override string ToString() => Label;
+    }
+
+    private static readonly IReadOnlyList<SymbolDropdownItem> SymbolOptions =
+    [
+        new("briefcase.fill", "Briefcase (Work)"),
+        new("bubble.left.and.bubble.right.fill", "Chat (Comms)"),
+        new("house.fill", "House (Personal)"),
+        new("hammer.fill", "Hammer (Build)"),
+        new("terminal.fill", "Terminal (Code)"),
+        new("sparkles", "Sparkles (Focus)"),
+        new("paintbrush.fill", "Paintbrush (Design)"),
+        new("book.fill", "Book (Reading)"),
+        new("music.note", "Music (Media)"),
+        new("globe", "Globe (Web)"),
+    ];
+
     private readonly AppController _app;
     private bool _suppressEvents;
     private string? _selectedDisplayId;
@@ -71,8 +96,9 @@ public partial class SettingsWindow : Window
             SettingsTab.General => 0,
             SettingsTab.Shortcuts => 1,
             SettingsTab.GridAndSpacing => 2,
-            SettingsTab.ExcludedApps => 3,
-            SettingsTab.About => 4,
+            SettingsTab.Workspaces => 3,
+            SettingsTab.ExcludedApps => 4,
+            SettingsTab.About => 5,
             _ => 0,
         };
     }
@@ -103,6 +129,7 @@ public partial class SettingsWindow : Window
             RefreshGeneralTab();
             RefreshShortcutsTab();
             RefreshGridAndSpacingTab();
+            RefreshWorkspacesTab();
             RefreshExcludedAppsTab();
             AboutVersionText.Text = $"Version {UpdateChecker.CurrentVersionString}";
             UpdateStatusLabels(_app.UpdateChecker.State);
@@ -327,8 +354,17 @@ public partial class SettingsWindow : Window
         foreach (var ws in workspaces)
         {
             var hasOverride = _app.State.HasWorkspaceAssignment(selectedDisplay.Id, ws.Id);
-            var suffix = (ws.IsCurrent ? " (Active)" : "") + (hasOverride ? " • Custom" : "");
-            var item = new WorkspaceDropdownItem($"{ws.Name}{suffix}", ws.Id);
+            var customName = _app.State.CustomNameForSpace(ws.Id);
+            var labelName = customName ?? ws.Name;
+            var flags = new List<string>();
+            if (!string.IsNullOrEmpty(customName) && !string.Equals(customName, ws.Name, StringComparison.Ordinal))
+            {
+                flags.Add(ws.Name);
+            }
+            if (ws.IsCurrent) flags.Add("Active");
+            if (hasOverride) flags.Add("Custom");
+            var displayLabel = flags.Count > 0 ? $"{labelName} ({string.Join(" • ", flags)})" : labelName;
+            var item = new WorkspaceDropdownItem(displayLabel, ws.Id);
             GridWorkspaceCombo.Items.Add(item);
             if (string.Equals(_selectedSpaceId, ws.Id, StringComparison.Ordinal))
             {
@@ -557,6 +593,635 @@ public partial class SettingsWindow : Window
     }
 
     // =========================================================================
+    // Workspaces Tab (App Workspaces + Virtual Desktops)
+    // =========================================================================
+    private void OnShowWorkspaceNameChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        var show = ShowWorkspaceNameCheck.IsChecked == true;
+        _app.UpdateSettings(s => s with { ShowWorkspaceNameInMenuBar = show });
+    }
+
+    private void RefreshWorkspacesTab()
+    {
+        ShowWorkspaceNameCheck.IsChecked = _app.State.Settings.ShowWorkspaceNameInMenuBar;
+
+        var runningApps = _app.GetRunningExternalApps();
+        var activeLogicalId = _app.State.ActiveLogicalWorkspaceId;
+
+        // Collect all shortcut entries across actions, App Workspaces, and Desktops for conflict detection
+        var allEntries = new List<NamedShortcutEntry>();
+        var failedIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var action in ShortcutCatalog.AllActions)
+        {
+            if (_app.State.Settings.Shortcuts.TryGetValue(action, out var b))
+            {
+                allEntries.Add(new NamedShortcutEntry($"action:{action}", ShortcutCatalog.Metadata[action].Title, b));
+            }
+            if (_app.FailedShortcutActions.Contains(action)) failedIds.Add($"action:{action}");
+        }
+        foreach (var ws in _app.State.LogicalWorkspaces)
+        {
+            if (ws.Shortcut is not null)
+            {
+                allEntries.Add(new NamedShortcutEntry($"workspace:{ws.Id}", $"Workspace \"{ws.DisplayName}\"", ws.Shortcut));
+            }
+            if (_app.FailedWorkspaceShortcutIds.Contains(ws.Id)) failedIds.Add($"workspace:{ws.Id}");
+        }
+        foreach (var (spaceId, b) in _app.State.SpaceShortcuts)
+        {
+            var label = _app.State.CustomNameForSpace(spaceId) ?? spaceId;
+            allEntries.Add(new NamedShortcutEntry($"desktop:{spaceId}", $"Desktop \"{label}\"", b));
+            if (_app.FailedSpaceShortcutIds.Contains(spaceId)) failedIds.Add($"desktop:{spaceId}");
+        }
+
+        var allConflicts = ShortcutCatalog.FindAllConflicts(allEntries, failedIds);
+        var anyWorkspaceConflict = _app.State.LogicalWorkspaces.Any(w =>
+            allConflicts.ContainsKey($"workspace:{w.Id}") || _app.FailedWorkspaceShortcutIds.Contains(w.Id));
+        WorkspaceShortcutConflictBanner.Visibility = anyWorkspaceConflict ? Visibility.Visible : Visibility.Collapsed;
+
+        // App Workspaces section
+        AppWorkspacesPanel.Children.Clear();
+        if (_app.State.LogicalWorkspaces.Count == 0)
+        {
+            AppWorkspacesPanel.Children.Add(new TextBlock
+            {
+                Text = "Create named App Workspaces (like Work, Comms, or Personal) with a grid layout, optional pinned apps, and a 1-keystroke shortcut like Alt+W.",
+                TextWrapping = TextWrapping.Wrap,
+                Opacity = 0.78,
+                Margin = new Thickness(0, 0, 0, 10),
+            });
+
+            var starterRow = new StackPanel { Orientation = Orientation.Horizontal };
+            var activeLayoutId = _app.Core.ActiveLayoutForDisplay(
+                _app.Core.ResolveActiveDisplay()?.Id ?? "primary").Id;
+
+            var addWorkBtn = new Button
+            {
+                Content = "Add “Work” (Alt+W)",
+                Padding = new Thickness(12, 5, 12, 5),
+                Margin = new Thickness(0, 0, 8, 0),
+                FontWeight = FontWeights.SemiBold,
+            };
+            addWorkBtn.Click += (_, _) => _app.CreateLogicalWorkspace(
+                name: "Work",
+                symbolName: "briefcase.fill",
+                layoutId: activeLayoutId,
+                shortcut: new ShortcutBinding("w", new ShortcutModifiers(Alt: true)));
+
+            var addCommsBtn = new Button
+            {
+                Content = "Add “Comms” (Alt+C)",
+                Padding = new Thickness(12, 5, 12, 5),
+                Margin = new Thickness(0, 0, 8, 0),
+            };
+            addCommsBtn.Click += (_, _) => _app.CreateLogicalWorkspace(
+                name: "Comms",
+                symbolName: "bubble.left.and.bubble.right.fill",
+                layoutId: activeLayoutId,
+                shortcut: new ShortcutBinding("c", new ShortcutModifiers(Alt: true)));
+
+            var addBlankBtn = new Button
+            {
+                Content = "Blank Workspace",
+                Padding = new Thickness(12, 5, 12, 5),
+            };
+            addBlankBtn.Click += (_, _) => _app.CreateLogicalWorkspace(name: "New Workspace");
+
+            starterRow.Children.Add(addWorkBtn);
+            starterRow.Children.Add(addCommsBtn);
+            starterRow.Children.Add(addBlankBtn);
+            AppWorkspacesPanel.Children.Add(starterRow);
+        }
+        else
+        {
+            foreach (var workspace in _app.State.LogicalWorkspaces)
+            {
+                AppWorkspacesPanel.Children.Add(
+                    BuildLogicalWorkspaceCard(workspace, activeLogicalId, runningApps, allConflicts));
+            }
+
+            var footerRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var newBtn = new Button
+            {
+                Content = "+ New App Workspace",
+                Padding = new Thickness(12, 5, 12, 5),
+            };
+            newBtn.Click += (_, _) =>
+            {
+                var currentLayoutId = _app.Core.ActiveLayoutForDisplay(
+                    _app.Core.ResolveActiveDisplay()?.Id ?? "primary").Id;
+                _app.CreateLogicalWorkspace(
+                    name: $"Workspace {_app.State.LogicalWorkspaces.Count + 1}",
+                    layoutId: currentLayoutId);
+            };
+            DockPanel.SetDock(newBtn, Dock.Left);
+            footerRow.Children.Add(newBtn);
+
+            if (!string.IsNullOrWhiteSpace(activeLogicalId))
+            {
+                var clearActiveBtn = new Button
+                {
+                    Content = "Clear Active",
+                    Padding = new Thickness(10, 4, 10, 4),
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                };
+                clearActiveBtn.Click += (_, _) => _app.ClearActiveLogicalWorkspace();
+                DockPanel.SetDock(clearActiveBtn, Dock.Right);
+                footerRow.Children.Add(clearActiveBtn);
+            }
+
+            AppWorkspacesPanel.Children.Add(footerRow);
+        }
+
+        // Virtual Desktops section
+        DesktopsListPanel.Children.Clear();
+        var desktops = _app.GetWorkspaces();
+        var anyDesktopConflict = desktops.Any(d =>
+            allConflicts.ContainsKey($"desktop:{d.Id}") || _app.FailedSpaceShortcutIds.Contains(d.Id));
+        DesktopShortcutConflictBanner.Visibility = anyDesktopConflict ? Visibility.Visible : Visibility.Collapsed;
+
+        if (desktops.Count == 0)
+        {
+            DesktopsListPanel.Children.Add(new TextBlock
+            {
+                Text = "No Windows Virtual Desktops detected.",
+                Opacity = 0.65,
+            });
+            return;
+        }
+
+        foreach (var desktop in desktops)
+        {
+            var capturedId = desktop.Id;
+            var capturedDefaultName = desktop.Name;
+            var customName = _app.State.CustomNameForSpace(desktop.Id) ?? string.Empty;
+            var binding = _app.State.ShortcutForSpace(desktop.Id);
+            var hasConflict = allConflicts.TryGetValue($"desktop:{desktop.Id}", out var conflictReasons) ||
+                              _app.FailedSpaceShortcutIds.Contains(desktop.Id);
+
+            var row = new Grid { Margin = new Thickness(0, 4, 0, 4) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(135) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var labelStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            labelStack.Children.Add(new TextBlock
+            {
+                Text = desktop.Name,
+                FontWeight = desktop.IsCurrent ? FontWeights.SemiBold : FontWeights.Normal,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            if (desktop.IsCurrent)
+            {
+                labelStack.Children.Add(new Border
+                {
+                    Background = new SolidColorBrush(Color.FromArgb(38, 37, 99, 235)),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(6, 1, 6, 1),
+                    Margin = new Thickness(6, 0, 0, 0),
+                    Child = new TextBlock
+                    {
+                        Text = "Active",
+                        FontSize = 10.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB)),
+                    },
+                });
+            }
+            Grid.SetColumn(labelStack, 0);
+            row.Children.Add(labelStack);
+
+            var nameBox = new TextBox
+            {
+                Text = customName,
+                Height = 28,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0),
+                ToolTip = $"Custom name for {desktop.Name} (press Enter or leave field to save)",
+            };
+            void CommitDesktopName()
+            {
+                if (_suppressEvents) return;
+                _app.SetCustomSpaceName(capturedId, nameBox.Text);
+            }
+            nameBox.LostFocus += (_, _) => CommitDesktopName();
+            nameBox.KeyDown += (_, e) =>
+            {
+                if (e.Key == Key.Enter)
+                {
+                    CommitDesktopName();
+                    e.Handled = true;
+                }
+            };
+            Grid.SetColumn(nameBox, 1);
+            row.Children.Add(nameBox);
+
+            var resetNameBtn = new Button
+            {
+                Content = "↺",
+                Width = 26,
+                Height = 28,
+                Margin = new Thickness(0, 0, 6, 0),
+                ToolTip = $"Reset to {capturedDefaultName}",
+                IsEnabled = !string.IsNullOrEmpty(customName),
+            };
+            resetNameBtn.Click += (_, _) => _app.SetCustomSpaceName(capturedId, null);
+            Grid.SetColumn(resetNameBtn, 2);
+            row.Children.Add(resetNameBtn);
+
+            var switchDesktopBtn = new Button
+            {
+                Content = "Switch",
+                Height = 28,
+                Padding = new Thickness(8, 2, 8, 2),
+                Margin = new Thickness(0, 0, 8, 0),
+                IsEnabled = !desktop.IsCurrent,
+            };
+            switchDesktopBtn.Click += (_, _) => _app.SwitchToDesktopWorkspace(capturedId, showFeedback: true);
+            Grid.SetColumn(switchDesktopBtn, 3);
+            row.Children.Add(switchDesktopBtn);
+
+            if (hasConflict)
+            {
+                var warn = new TextBlock
+                {
+                    Text = "⚠",
+                    Foreground = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B)),
+                    FontSize = 14,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 6, 0),
+                    ToolTip = conflictReasons is { Count: > 0 }
+                        ? string.Join("\n", conflictReasons)
+                        : "Shortcut conflict with Windows or another app.",
+                };
+                Grid.SetColumn(warn, 4);
+                row.Children.Add(warn);
+            }
+
+            var recorder = new ShortcutRecorderControl { Binding = binding };
+            recorder.RecordingStateChanged += recording => _app.SetHotkeysPaused(recording);
+            recorder.BindingChanged += next => _app.SetSpaceShortcut(capturedId, next);
+            Grid.SetColumn(recorder, 5);
+            row.Children.Add(recorder);
+
+            var clearScBtn = new Button
+            {
+                Content = "×",
+                Width = 26,
+                Height = 28,
+                Margin = new Thickness(6, 0, 0, 0),
+                ToolTip = "Clear shortcut",
+            };
+            clearScBtn.Click += (_, _) => _app.SetSpaceShortcut(capturedId, null);
+            Grid.SetColumn(clearScBtn, 6);
+            row.Children.Add(clearScBtn);
+
+            DesktopsListPanel.Children.Add(row);
+        }
+    }
+
+    private Border BuildLogicalWorkspaceCard(
+        LogicalWorkspace workspace,
+        string? activeLogicalId,
+        IReadOnlyList<RunningAppInfo> runningApps,
+        Dictionary<string, List<string>> allConflicts)
+    {
+        var captured = workspace;
+        var isActive = string.Equals(activeLogicalId, workspace.Id, StringComparison.Ordinal);
+        var hasConflict = allConflicts.TryGetValue($"workspace:{workspace.Id}", out var conflictReasons) ||
+                          _app.FailedWorkspaceShortcutIds.Contains(workspace.Id);
+
+        var stack = new StackPanel();
+
+        // Row 1: Symbol + Name + Active/Switch + Delete
+        var topRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(145) });
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var symbolCombo = new ComboBox { Height = 28, Margin = new Thickness(0, 0, 8, 0) };
+        foreach (var opt in SymbolOptions)
+        {
+            symbolCombo.Items.Add(opt);
+            if (string.Equals(opt.Symbol, workspace.SymbolName, StringComparison.Ordinal))
+            {
+                symbolCombo.SelectedItem = opt;
+            }
+        }
+        if (symbolCombo.SelectedItem is null && symbolCombo.Items.Count > 0) symbolCombo.SelectedIndex = 0;
+        symbolCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            if (symbolCombo.SelectedItem is SymbolDropdownItem chosen)
+            {
+                _app.UpdateLogicalWorkspace(captured with { SymbolName = chosen.Symbol });
+            }
+        };
+        Grid.SetColumn(symbolCombo, 0);
+        topRow.Children.Add(symbolCombo);
+
+        var nameBox = new TextBox
+        {
+            Text = workspace.Name,
+            Height = 28,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        void CommitName()
+        {
+            if (_suppressEvents) return;
+            if (!string.Equals(nameBox.Text, captured.Name, StringComparison.Ordinal))
+            {
+                _app.UpdateLogicalWorkspace(captured with { Name = nameBox.Text });
+            }
+        }
+        nameBox.LostFocus += (_, _) => CommitName();
+        nameBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                CommitName();
+                e.Handled = true;
+            }
+        };
+        Grid.SetColumn(nameBox, 1);
+        topRow.Children.Add(nameBox);
+
+        if (isActive)
+        {
+            var badge = new TextBlock
+            {
+                Text = "✓ Active",
+                Foreground = new SolidColorBrush(Color.FromRgb(0x16, 0xA3, 0x4A)),
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 0, 10, 0),
+            };
+            Grid.SetColumn(badge, 2);
+            topRow.Children.Add(badge);
+        }
+        else
+        {
+            var switchBtn = new Button
+            {
+                Content = "Switch",
+                Height = 28,
+                Padding = new Thickness(10, 2, 10, 2),
+                Margin = new Thickness(0, 0, 6, 0),
+            };
+            switchBtn.Click += (_, _) => _app.ActivateLogicalWorkspace(captured.Id, showFeedback: true);
+            Grid.SetColumn(switchBtn, 2);
+            topRow.Children.Add(switchBtn);
+        }
+
+        var delBtn = new Button
+        {
+            Content = "Delete",
+            Height = 28,
+            Padding = new Thickness(8, 2, 8, 2),
+            Foreground = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26)),
+        };
+        delBtn.Click += (_, _) => _app.DeleteLogicalWorkspace(captured.Id);
+        Grid.SetColumn(delBtn, 3);
+        topRow.Children.Add(delBtn);
+        stack.Children.Add(topRow);
+
+        // Row 2: Grid layout picker + Shortcut recorder
+        var midRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        midRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        midRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        midRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        midRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        midRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var gridLbl = new TextBlock
+        {
+            Text = "Grid:",
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        Grid.SetColumn(gridLbl, 0);
+        midRow.Children.Add(gridLbl);
+
+        var layoutCombo = new ComboBox { Width = 240, Height = 28, HorizontalAlignment = HorizontalAlignment.Left };
+        var keepItem = new WorkspaceLayoutDropdownItem("Keep Current Grid", null);
+        layoutCombo.Items.Add(keepItem);
+        WorkspaceLayoutDropdownItem selectedLayoutItem = keepItem;
+        foreach (var l in _app.State.Layouts)
+        {
+            var item = new WorkspaceLayoutDropdownItem($"{l.Name} ({l.SummaryLabel})", l.Id);
+            layoutCombo.Items.Add(item);
+            if (string.Equals(workspace.LayoutId, l.Id, StringComparison.Ordinal))
+            {
+                selectedLayoutItem = item;
+            }
+        }
+        layoutCombo.SelectedItem = selectedLayoutItem;
+        layoutCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            if (layoutCombo.SelectedItem is WorkspaceLayoutDropdownItem chosen)
+            {
+                _app.UpdateLogicalWorkspace(captured with { LayoutId = chosen.LayoutId });
+            }
+        };
+        Grid.SetColumn(layoutCombo, 1);
+        midRow.Children.Add(layoutCombo);
+
+        if (hasConflict)
+        {
+            var warn = new TextBlock
+            {
+                Text = "⚠",
+                Foreground = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B)),
+                FontSize = 14,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0),
+                ToolTip = conflictReasons is { Count: > 0 }
+                    ? string.Join("\n", conflictReasons)
+                    : "Shortcut conflict with Windows or another app.",
+            };
+            Grid.SetColumn(warn, 2);
+            midRow.Children.Add(warn);
+        }
+
+        var recorder = new ShortcutRecorderControl { Binding = workspace.Shortcut };
+        recorder.RecordingStateChanged += recording => _app.SetHotkeysPaused(recording);
+        recorder.BindingChanged += next => _app.SetLogicalWorkspaceShortcut(captured.Id, next);
+        Grid.SetColumn(recorder, 3);
+        midRow.Children.Add(recorder);
+
+        var clearScBtn = new Button
+        {
+            Content = "×",
+            Width = 26,
+            Height = 28,
+            Margin = new Thickness(6, 0, 0, 0),
+            ToolTip = "Clear shortcut",
+        };
+        clearScBtn.Click += (_, _) => _app.SetLogicalWorkspaceShortcut(captured.Id, null);
+        Grid.SetColumn(clearScBtn, 4);
+        midRow.Children.Add(clearScBtn);
+        stack.Children.Add(midRow);
+
+        // Row 3: Assign running app / manual process + Hide other apps toggle
+        var appRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+        var assignedSet = new HashSet<string>(workspace.AssignedAppIdentifiers, StringComparer.OrdinalIgnoreCase);
+        var availableApps = runningApps.Where(a => !assignedSet.Contains(a.AppId)).ToList();
+
+        if (availableApps.Count > 0)
+        {
+            var appCombo = new ComboBox { Width = 190, Height = 26, Margin = new Thickness(0, 0, 6, 0) };
+            foreach (var app in availableApps)
+            {
+                appCombo.Items.Add(new RunningAppDropdownItem($"{app.DisplayName} ({app.AppId})", app.AppId));
+            }
+            appCombo.SelectedIndex = 0;
+
+            var assignBtn = new Button
+            {
+                Content = "Assign App",
+                Height = 26,
+                Padding = new Thickness(8, 2, 8, 2),
+                Margin = new Thickness(0, 0, 10, 0),
+            };
+            assignBtn.Click += (_, _) =>
+            {
+                if (appCombo.SelectedItem is RunningAppDropdownItem item)
+                {
+                    var nextApps = captured.AssignedAppIdentifiers.ToList();
+                    nextApps.Add(item.AppId);
+                    _app.UpdateLogicalWorkspace(captured with { AssignedAppIdentifiers = nextApps });
+                }
+            };
+            appRow.Children.Add(appCombo);
+            appRow.Children.Add(assignBtn);
+        }
+
+        var manualAppBox = new TextBox
+        {
+            Width = 140,
+            Height = 26,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0),
+            ToolTip = "Pin an app by executable name (e.g. code.exe)",
+        };
+        var pinBtn = new Button
+        {
+            Content = "Pin",
+            Height = 26,
+            Padding = new Thickness(8, 2, 8, 2),
+            Margin = new Thickness(0, 0, 12, 0),
+        };
+        pinBtn.Click += (_, _) =>
+        {
+            var id = manualAppBox.Text.Trim();
+            if (string.IsNullOrEmpty(id)) return;
+            var nextApps = captured.AssignedAppIdentifiers.ToList();
+            nextApps.Add(id);
+            _app.UpdateLogicalWorkspace(captured with { AssignedAppIdentifiers = nextApps });
+        };
+        appRow.Children.Add(manualAppBox);
+        appRow.Children.Add(pinBtn);
+
+        if (workspace.AssignedAppIdentifiers.Count > 0)
+        {
+            var hideOthersCheck = new CheckBox
+            {
+                Content = "Hide other apps on switch",
+                IsChecked = workspace.HideOtherApps,
+                VerticalAlignment = VerticalAlignment.Center,
+                FontSize = 12,
+            };
+            hideOthersCheck.Checked += (_, _) =>
+            {
+                if (!_suppressEvents) _app.UpdateLogicalWorkspace(captured with { HideOtherApps = true });
+            };
+            hideOthersCheck.Unchecked += (_, _) =>
+            {
+                if (!_suppressEvents) _app.UpdateLogicalWorkspace(captured with { HideOtherApps = false });
+            };
+            appRow.Children.Add(hideOthersCheck);
+        }
+        else
+        {
+            appRow.Children.Add(new TextBlock
+            {
+                Text = "Layout-only workspace",
+                Opacity = 0.65,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+        }
+        stack.Children.Add(appRow);
+
+        // Row 4: Assigned app chips
+        if (workspace.AssignedAppIdentifiers.Count > 0)
+        {
+            var chips = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
+            foreach (var appId in workspace.AssignedAppIdentifiers)
+            {
+                var capturedAppId = appId;
+                var appTitle = runningApps.FirstOrDefault(a =>
+                    string.Equals(a.AppId, appId, StringComparison.OrdinalIgnoreCase))?.DisplayName ?? appId;
+
+                var chipContent = new StackPanel { Orientation = Orientation.Horizontal };
+                chipContent.Children.Add(new TextBlock
+                {
+                    Text = appTitle,
+                    FontSize = 11.5,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 6, 0),
+                });
+                var removeChipBtn = new Button
+                {
+                    Content = "×",
+                    FontSize = 10.5,
+                    Padding = new Thickness(4, 0, 4, 0),
+                    BorderThickness = new Thickness(0),
+                    Background = Brushes.Transparent,
+                    ToolTip = $"Remove {appTitle}",
+                };
+                removeChipBtn.Click += (_, _) =>
+                {
+                    var nextApps = captured.AssignedAppIdentifiers
+                        .Where(x => !string.Equals(x, capturedAppId, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                    _app.UpdateLogicalWorkspace(captured with { AssignedAppIdentifiers = nextApps });
+                };
+                chipContent.Children.Add(removeChipBtn);
+
+                chips.Children.Add(new Border
+                {
+                    Background = new SolidColorBrush(Color.FromArgb(24, 0, 0, 0)),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(8, 2, 4, 2),
+                    Margin = new Thickness(0, 0, 6, 4),
+                    Child = chipContent,
+                });
+            }
+            stack.Children.Add(chips);
+        }
+
+        return new Border
+        {
+            BorderBrush = new SolidColorBrush(Color.FromRgb(0xD4, 0xD8, 0xE2)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Background = Brushes.White,
+            Padding = new Thickness(12, 10, 12, 10),
+            Margin = new Thickness(0, 0, 0, 10),
+            Child = stack,
+        };
+    }
+
+    // =========================================================================
     // Excluded Apps Tab
     // =========================================================================
     private void RefreshExcludedAppsTab()
@@ -657,6 +1322,11 @@ public partial class SettingsWindow : Window
         _ = _app.CheckForUpdatesInteractiveAsync(showDialogWhenUpToDate: false);
     }
 
+    private void OnInstallUpdateClick(object sender, RoutedEventArgs e)
+    {
+        _ = _app.InstallAvailableUpdateAsync(showErrorDialog: true);
+    }
+
     private void UpdateStatusLabels(UpdateCheckState state)
     {
         var text = state switch
@@ -664,12 +1334,30 @@ public partial class SettingsWindow : Window
             UpdateCheckState.Idle => "",
             UpdateCheckState.Checking => "Checking GitHub Releases…",
             UpdateCheckState.UpToDate up => $"Up to date (v{up.CurrentVersion})",
-            UpdateCheckState.Available av => $"Update available: v{av.LatestVersion}",
+            UpdateCheckState.Available av => $"Update available: {av.TagName}",
+            UpdateCheckState.Downloading dl => UpdateReleaseEvaluator.FormatDownloadProgress(
+                dl.TagName,
+                dl.Progress,
+                dl.DownloadedBytes,
+                dl.TotalBytes),
+            UpdateCheckState.Installing inst => UpdateReleaseEvaluator.FormatInstallingMessage(inst.TagName),
+            UpdateCheckState.Relaunching => UpdateReleaseEvaluator.FormatRelaunchingMessage(),
             UpdateCheckState.Failed f => f.Message,
             _ => "",
         };
         GeneralUpdateStatusText.Text = text;
         AboutUpdateStatusText.Text = text;
+
+        var busy = _app.UpdateChecker.IsBusy;
+        GeneralCheckUpdatesBtn.IsEnabled = !busy;
+        AboutCheckUpdatesBtn.IsEnabled = !busy;
+
+        var canInstall = state is UpdateCheckState.Available avail &&
+                         avail.CanInstallDirectly &&
+                         UpdateChecker.CanInstallInPlace;
+        var installVis = canInstall ? Visibility.Visible : Visibility.Collapsed;
+        GeneralInstallUpdateBtn.Visibility = installVis;
+        AboutInstallUpdateBtn.Visibility = installVis;
     }
 
     private void OnOpenWebsiteClick(object sender, RoutedEventArgs e) => AppController.OpenUrl("https://tessergrid.app");

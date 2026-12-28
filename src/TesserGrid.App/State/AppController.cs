@@ -19,6 +19,7 @@ internal enum SettingsTab
     General,
     Shortcuts,
     GridAndSpacing,
+    Workspaces,
     ExcludedApps,
     About,
 }
@@ -38,11 +39,14 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
 
     private GridEditorWindow? _editorWindow;
     private SettingsWindow? _settingsWindow;
+    private UpdateProgressWindow? _updateProgressWindow;
     private bool _disposed;
 
     public TesserGridController Core { get; }
     public UpdateChecker UpdateChecker => _updateChecker;
     public IReadOnlySet<ShortcutAction> FailedShortcutActions => _hotkeyManager.FailedActions;
+    public IReadOnlySet<string> FailedWorkspaceShortcutIds => _hotkeyManager.FailedWorkspaceIds;
+    public IReadOnlySet<string> FailedSpaceShortcutIds => _hotkeyManager.FailedSpaceIds;
 
     public event Action? StateChanged;
 
@@ -61,7 +65,9 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
         _overlayWindow = new OverlayWindow();
         _hotkeyManager = new HotkeyManager();
         _hotkeyManager.ShortcutTriggered += OnShortcutTriggered;
-        _hotkeyManager.ApplyBindings(Core.State.Settings.Shortcuts);
+        _hotkeyManager.WorkspaceShortcutTriggered += OnWorkspaceShortcutTriggered;
+        _hotkeyManager.SpaceShortcutTriggered += OnSpaceShortcutTriggered;
+        RegisterAllHotkeys();
 
         _dragMonitor = new DragMonitor(Core, _windowManager, _dispatcher);
         _dragMonitor.StateChanged += NotifyStateChanged;
@@ -88,6 +94,15 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
 
     public bool SetWindowFrame(string windowId, GridRect frame, GridRect? constrainBounds = null) =>
         _windowManager.SetWindowFrame(windowId, frame, constrainBounds);
+
+    public bool SwitchToWorkspace(string spaceId) =>
+        _virtualDesktopManager.SwitchToWorkspace(spaceId);
+
+    public void ApplyWorkspaceAppVisibility(
+        IReadOnlySet<string> assignedAppIds,
+        bool hideOtherApps,
+        IReadOnlySet<string> excludedAppIds) =>
+        _windowManager.ApplyWorkspaceAppVisibility(assignedAppIds, hideOtherApps, excludedAppIds);
 
     public IReadOnlyList<RunningAppInfo> GetRunningExternalApps() =>
         _windowManager.GetRunningExternalApps();
@@ -143,9 +158,12 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
 
         var ws = GetActiveWorkspace(display.Id);
         var resolvedSpaceId = spaceId ?? ws?.Id;
-        var wsLabel = string.IsNullOrWhiteSpace(spaceId)
-            ? ws?.Name
-            : GetWorkspaces(display.Id).FirstOrDefault(w => w.Id == spaceId)?.Name ?? ws?.Name;
+        var matchedWs = string.IsNullOrWhiteSpace(spaceId)
+            ? ws
+            : GetWorkspaces(display.Id).FirstOrDefault(w => string.Equals(w.Id, spaceId, StringComparison.Ordinal)) ?? ws;
+        var wsLabel = matchedWs is not null
+            ? Core.DisplayNameForWorkspace(matchedWs)
+            : (!string.IsNullOrWhiteSpace(resolvedSpaceId) ? Core.State.CustomNameForSpace(resolvedSpaceId) : null);
 
         if (_editorWindow is not null)
         {
@@ -202,32 +220,135 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
         }
 
         Core.ReplaceState(Core.State with { Settings = next }, persist: true);
-        _hotkeyManager.ApplyBindings(next.Shortcuts);
+        RegisterAllHotkeys();
         NotifyStateChanged();
     }
 
     public void SetShortcut(ShortcutAction action, ShortcutBinding? binding)
     {
-        UpdateSettings(s =>
-        {
-            var next = new Dictionary<ShortcutAction, ShortcutBinding>(s.Shortcuts);
-            if (binding is null) next.Remove(action);
-            else next[action] = binding;
-            return s with { Shortcuts = next };
-        });
+        Core.SetShortcut(action, binding);
+        RegisterAllHotkeys();
+        NotifyStateChanged();
     }
 
     public void ResetShortcutsToDefaults()
     {
-        UpdateSettings(s => s with { Shortcuts = ShortcutCatalog.DefaultWindowsShortcuts() });
+        var defaults = ShortcutCatalog.DefaultWindowsShortcuts();
+        var next = Core.State with { Settings = Core.State.Settings with { Shortcuts = defaults } };
+        foreach (var (action, binding) in defaults)
+        {
+            next = next.RemoveDuplicateShortcuts(binding, excludingAction: action);
+        }
+        Core.ReplaceState(next, persist: true);
+        RegisterAllHotkeys();
+        NotifyStateChanged();
     }
 
     public void ResetAllSettingsToDefaults()
     {
         StartupManager.SetLaunchAtLogin(false);
         Core.ResetAllSettingsToDefaults();
-        _hotkeyManager.ApplyBindings(Core.State.Settings.Shortcuts);
+        RegisterAllHotkeys();
         NotifyStateChanged();
+    }
+
+    // Hybrid App Workspaces & Desktop Names / Shortcuts
+    public string? ActiveWorkspaceDisplayName(string? displayId = null) =>
+        Core.ActiveWorkspaceDisplayName(displayId);
+
+    public string? MenuBarWorkspaceLabel() =>
+        Core.MenuBarWorkspaceLabel();
+
+    public void SetCustomSpaceName(string spaceId, string? name)
+    {
+        Core.SetCustomSpaceName(spaceId, name);
+        NotifyStateChanged();
+    }
+
+    public void SetSpaceShortcut(string spaceId, ShortcutBinding? binding)
+    {
+        Core.SetSpaceShortcut(spaceId, binding);
+        RegisterAllHotkeys();
+        NotifyStateChanged();
+    }
+
+    public LogicalWorkspace CreateLogicalWorkspace(
+        string name,
+        string? symbolName = null,
+        string? layoutId = null,
+        IEnumerable<string>? assignedAppIdentifiers = null,
+        bool hideOtherApps = true,
+        ShortcutBinding? shortcut = null)
+    {
+        var created = Core.CreateLogicalWorkspace(
+            name,
+            symbolName,
+            layoutId,
+            assignedAppIdentifiers,
+            hideOtherApps,
+            shortcut);
+        RegisterAllHotkeys();
+        NotifyStateChanged();
+        return created;
+    }
+
+    public void UpdateLogicalWorkspace(LogicalWorkspace workspace)
+    {
+        Core.UpdateLogicalWorkspace(workspace);
+        RegisterAllHotkeys();
+        NotifyStateChanged();
+    }
+
+    public void SetLogicalWorkspaceShortcut(string workspaceId, ShortcutBinding? binding)
+    {
+        Core.SetLogicalWorkspaceShortcut(workspaceId, binding);
+        RegisterAllHotkeys();
+        NotifyStateChanged();
+    }
+
+    public void DeleteLogicalWorkspace(string workspaceId)
+    {
+        if (Core.DeleteLogicalWorkspace(workspaceId))
+        {
+            RegisterAllHotkeys();
+            NotifyStateChanged();
+        }
+    }
+
+    public void ClearActiveLogicalWorkspace()
+    {
+        Core.ClearActiveLogicalWorkspace();
+        NotifyStateChanged();
+    }
+
+    public void ActivateLogicalWorkspace(string workspaceId, bool showFeedback = true)
+    {
+        if (Core.ActivateLogicalWorkspace(workspaceId, showFeedback))
+        {
+            NotifyStateChanged();
+        }
+    }
+
+    public void SwitchToDesktopWorkspace(string spaceId, bool showFeedback = true)
+    {
+        Core.SwitchToDesktopWorkspace(spaceId, showFeedback);
+        NotifyStateChanged();
+    }
+
+    private void RegisterAllHotkeys()
+    {
+        var wsBindings = new Dictionary<string, ShortcutBinding>(StringComparer.Ordinal);
+        foreach (var ws in Core.State.LogicalWorkspaces)
+        {
+            if (ws.Shortcut is not null)
+            {
+                wsBindings[ws.Id] = ws.Shortcut;
+            }
+        }
+        _hotkeyManager.ApplyBindings(
+            Core.State.Settings.Shortcuts,
+            wsBindings,
+            Core.State.SpaceShortcuts);
     }
 
     public IReadOnlyList<GridLayout> ResetAllLayoutsToDefaults()
@@ -304,9 +425,24 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
         {
             switch (result)
             {
+                case UpdateCheckState.Available avail when avail.CanInstallDirectly && UpdateChecker.CanInstallInPlace:
+                    var installAnswer = MessageBox.Show(
+                        $"TesserGrid {avail.TagName} is available (you are running v{UpdateChecker.CurrentVersionString}).\n\nClick Yes to Install & Relaunch automatically, No to open GitHub Releases, or Cancel for later.",
+                        "Update Available",
+                        MessageBoxButton.YesNoCancel,
+                        MessageBoxImage.Information);
+                    if (installAnswer == MessageBoxResult.Yes)
+                    {
+                        _ = InstallAvailableUpdateAsync(avail, showErrorDialog: true);
+                    }
+                    else if (installAnswer == MessageBoxResult.No)
+                    {
+                        OpenUrl(avail.ReleaseUrl);
+                    }
+                    break;
                 case UpdateCheckState.Available avail:
                     var answer = MessageBox.Show(
-                        $"TesserGrid {avail.LatestVersion} is available (you are running {UpdateChecker.CurrentVersionString}).\n\nOpen the GitHub Releases page to download it?",
+                        $"TesserGrid {avail.TagName} is available (you are running v{UpdateChecker.CurrentVersionString}).\n\nOpen the GitHub Releases page to download it?",
                         "Update Available",
                         MessageBoxButton.YesNo,
                         MessageBoxImage.Information);
@@ -317,7 +453,7 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
                     break;
                 case UpdateCheckState.UpToDate upToDate when showDialogWhenUpToDate:
                     MessageBox.Show(
-                        $"You’re up to date! TesserGrid {upToDate.CurrentVersion} is the latest version.",
+                        $"You’re up to date! TesserGrid v{upToDate.CurrentVersion} is the latest version.",
                         "TesserGrid Updates",
                         MessageBoxButton.OK,
                         MessageBoxImage.Information);
@@ -329,6 +465,55 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
                         MessageBoxButton.OK,
                         MessageBoxImage.Warning);
                     break;
+            }
+        });
+    }
+
+    public async Task InstallAvailableUpdateAsync(
+        UpdateCheckState.Available? release = null,
+        bool showErrorDialog = true)
+    {
+        var target = release ?? _updateChecker.AvailableRelease;
+        if (target is null || _updateChecker.IsBusy) return;
+
+        await _dispatcher.InvokeAsync(() =>
+        {
+            if (_updateProgressWindow is not null)
+            {
+                _updateProgressWindow.Activate();
+                return;
+            }
+            _updateProgressWindow = new UpdateProgressWindow(_updateChecker, target.TagName);
+            _updateProgressWindow.Closed += (_, _) => _updateProgressWindow = null;
+            _updateProgressWindow.Show();
+            _updateProgressWindow.Activate();
+        });
+
+        var ok = await _updateChecker.InstallUpdateAsync(target);
+        await _dispatcher.InvokeAsync(() =>
+        {
+            if (ok)
+            {
+                _updateProgressWindow?.AllowCloseAndClose();
+                QuitApplication();
+                return;
+            }
+
+            _updateProgressWindow?.AllowCloseAndClose();
+            if (showErrorDialog)
+            {
+                var message = _updateChecker.State is UpdateCheckState.Failed f
+                    ? f.Message
+                    : "Could not install update.";
+                var openPage = MessageBox.Show(
+                    $"{message}\n\nOpen the GitHub Releases page to download manually?",
+                    "Could Not Install Update",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (openPage == MessageBoxResult.Yes)
+                {
+                    OpenUrl(target.ReleaseUrl);
+                }
             }
         });
     }
@@ -354,6 +539,18 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
     private void OnShortcutTriggered(ShortcutAction action)
     {
         Core.HandleShortcutAction(action);
+        NotifyStateChanged();
+    }
+
+    private void OnWorkspaceShortcutTriggered(string workspaceId)
+    {
+        Core.ActivateLogicalWorkspace(workspaceId, showFeedback: true);
+        NotifyStateChanged();
+    }
+
+    private void OnSpaceShortcutTriggered(string spaceId)
+    {
+        Core.SwitchToDesktopWorkspace(spaceId, showFeedback: true);
         NotifyStateChanged();
     }
 
@@ -392,6 +589,7 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
         _hotkeyManager.Dispose();
         _trayIcon.Dispose();
         _editorWindow?.ForceCloseWithoutPrompt();
+        _updateProgressWindow?.AllowCloseAndClose();
         _settingsWindow?.Close();
         _overlayWindow.Close();
     }

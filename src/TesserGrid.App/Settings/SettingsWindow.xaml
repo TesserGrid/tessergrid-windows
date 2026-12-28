@@ -99,6 +99,13 @@
                                     Content="Check for Updates…"
                                     Padding="12,5"
                                     Click="OnCheckUpdatesClick" />
+                            <Button x:Name="GeneralInstallUpdateBtn"
+                                    Content="Install &amp; Relaunch"
+                                    Padding="12,5"
+                                    Margin="8,0,0,0"
+                                    FontWeight="SemiBold"
+                                    Visibility="Collapsed"
+                                    Click="OnInstallUpdateClick" />
                             <TextBlock x:Name="GeneralUpdateStatusText"
                                        VerticalAlignment="Center"
                                        Margin="12,0,0,0"
@@ -267,6 +274,76 @@
                 </ScrollViewer>
             </TabItem>
 
+            <!-- WORKSPACES TAB (App Workspaces + Virtual Desktops) -->
+            <TabItem Header="Workspaces">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14">
+                    <StackPanel MaxWidth="680" HorizontalAlignment="Left">
+                        <TextBlock Text="System Tray Indicator" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8" />
+
+                        <CheckBox x:Name="ShowWorkspaceNameCheck"
+                                  Content="Show Active Workspace Name in System Tray Tooltip"
+                                  Margin="0,0,0,4"
+                                  Checked="OnShowWorkspaceNameChanged"
+                                  Unchecked="OnShowWorkspaceNameChanged" />
+                        <TextBlock Text="Displays the active App Workspace or Virtual Desktop names (e.g. “Work · Docs” across multiple monitors) in TesserGrid’s tray indicator."
+                                   FontSize="11.5"
+                                   Opacity="0.72"
+                                   TextWrapping="Wrap"
+                                   Margin="22,0,0,16" />
+
+                        <Separator Margin="0,0,0,14" />
+
+                        <TextBlock Text="App Workspaces" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,4" />
+                        <TextBlock Text="Activating an App Workspace applies its grid layout and instantly raises its pinned apps (optionally minimizing others) with zero Virtual Desktop switch delay."
+                                   FontSize="11.5"
+                                   Opacity="0.72"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,10" />
+
+                        <Border x:Name="WorkspaceShortcutConflictBanner"
+                                Visibility="Collapsed"
+                                Background="#26F59E0B"
+                                BorderBrush="#99F59E0B"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="10,7"
+                                Margin="0,0,0,10">
+                            <TextBlock x:Name="WorkspaceShortcutConflictText"
+                                       Text="One or more App Workspace shortcuts conflicted with Windows or another shortcut. Record a different key combination to resolve."
+                                       TextWrapping="Wrap"
+                                       FontSize="12" />
+                        </Border>
+
+                        <StackPanel x:Name="AppWorkspacesPanel" Margin="0,0,0,16" />
+
+                        <Separator Margin="0,0,0,14" />
+
+                        <TextBlock Text="Virtual Desktops" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,4" />
+                        <TextBlock Text="Rename your Windows Virtual Desktops and assign optional global shortcuts to jump straight to them. Custom names replace “Desktop 1 / Desktop 2” across the Tray Menu, Drag-to-Snap HUD, Grid Editor, and Settings."
+                                   FontSize="11.5"
+                                   Opacity="0.72"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,10" />
+
+                        <Border x:Name="DesktopShortcutConflictBanner"
+                                Visibility="Collapsed"
+                                Background="#26F59E0B"
+                                BorderBrush="#99F59E0B"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="10,7"
+                                Margin="0,0,0,10">
+                            <TextBlock x:Name="DesktopShortcutConflictText"
+                                       Text="One or more Virtual Desktop shortcuts conflicted with Windows or another shortcut. Record a different key combination to resolve."
+                                       TextWrapping="Wrap"
+                                       FontSize="12" />
+                        </Border>
+
+                        <StackPanel x:Name="DesktopsListPanel" />
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
             <!-- EXCLUDED APPS TAB -->
             <TabItem Header="Excluded Apps">
                 <DockPanel Margin="14">
@@ -338,7 +415,17 @@
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                        <Button Content="Check for Updates…" Padding="14,6" Click="OnCheckUpdatesClick" />
+                        <Button x:Name="AboutCheckUpdatesBtn"
+                                Content="Check for Updates…"
+                                Padding="14,6"
+                                Click="OnCheckUpdatesClick" />
+                        <Button x:Name="AboutInstallUpdateBtn"
+                                Content="Install &amp; Relaunch"
+                                Padding="14,6"
+                                Margin="8,0,0,0"
+                                FontWeight="SemiBold"
+                                Visibility="Collapsed"
+                                Click="OnInstallUpdateClick" />
                     </StackPanel>
                     <TextBlock x:Name="AboutUpdateStatusText"
                                HorizontalAlignment="Center"

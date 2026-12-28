@@ -2,7 +2,7 @@
 
 **Customizable regular & dynamic mosaic window tiling for Windows 10 and Windows 11.**
 
-TesserGrid is a native C# / .NET 8 WPF + Win32 port of [TesserGrid for macOS](https://github.com/TesserGrid/tessergrid-macos) with full feature parity (v0.1.6) and 100% cross-platform layout JSON compatibility with macOS and [Linux](https://github.com/TesserGrid/tessergrid-linux).
+TesserGrid is a native C# / .NET 8 WPF + Win32 port of [TesserGrid for macOS](https://github.com/TesserGrid/tessergrid-macos) with full feature parity (v0.2.0) and 100% cross-platform layout JSON compatibility with macOS and [Linux](https://github.com/TesserGrid/tessergrid-linux).
 
 ---
 
@@ -17,6 +17,7 @@ TesserGrid is a native C# / .NET 8 WPF + Win32 port of [TesserGrid for macOS](ht
   - 50-step Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`) with drag/slider/name coalescing
   - **Default** vs **Custom** preset grouping with automatic non-destructive forking when editing a Default preset
   - Unsaved-changes confirmation guards, Top/Bottom HUD flip, per-preset Window Gap & Screen Margin sliders, and Reset All Grids
+- **Hybrid Named Workspaces & Virtual Desktops** — Create named **App Workspaces** (with starter templates like *Work* `Alt+W` and *Comms* `Alt+C`) that pair a grid layout, optional pinned apps (with optional *Hide other apps on switch*), and a 1-keystroke global shortcut, or rename native Windows Virtual Desktops with custom shortcuts and an optional multi-monitor System Tray workspace indicator (`Work · Docs`).
 - **Multi-Monitor & Virtual Desktop Support** — Per-monitor DPI v2 (`PerMonitorV2`) precision, DWM invisible border compensation (snapped windows align flush to the exact pixel), automatic monitor name disambiguation, and per-Windows Virtual Desktop layout overrides.
 - **19 Customizable Global Shortcuts** — Move, Expand, Shrink, Move to Next/Previous Display, Snap Full Grid, Undo Last Snap (20-step per-window history), Open Grid Editor, Cycle Layout, and Toggle Lock Grid Layout — with live Windows hotkey conflict detection.
 - **Portable JSON Layout Import/Export** — Import `.json` layout bundles exported from TesserGrid on macOS or Linux and vice versa.

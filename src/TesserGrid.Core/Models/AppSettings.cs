@@ -147,6 +147,8 @@ public sealed record AppSettings
     public bool EnableDividerAutoSpan { get; init; } = true;
     public bool EnableLinkedWindowResizing { get; init; } = true;
     public bool LockGridLayout { get; init; } = false;
+    /// <summary>When <c>true</c>, displays the active App Workspace or custom Virtual Desktop name in the System Tray tooltip/indicator.</summary>
+    public bool ShowWorkspaceNameInMenuBar { get; init; } = false;
     public bool LaunchAtLogin { get; init; } = false;
     /// <summary>Windows process executable names (e.g. "notepad.exe") or window class names ignored by TesserGrid.</summary>
     public IReadOnlyList<string> ExcludedAppIdentifiers { get; init; } = [];

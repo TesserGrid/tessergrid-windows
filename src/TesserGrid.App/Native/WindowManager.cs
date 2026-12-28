@@ -183,6 +183,73 @@ internal sealed class WindowManager
             .ToList();
     }
 
+    /// <summary>
+    /// Restores and brings windows matching <paramref name="assignedAppIds"/> to the foreground,
+    /// and optionally minimizes other non-excluded regular windows when <paramref name="hideOtherApps"/> is true.
+    /// </summary>
+    public void ApplyWorkspaceAppVisibility(
+        IReadOnlySet<string> assignedAppIds,
+        bool hideOtherApps,
+        IReadOnlySet<string> excludedAppIds)
+    {
+        var assignedLower = new HashSet<string>(assignedAppIds.Select(s => s.Trim()), StringComparer.OrdinalIgnoreCase);
+        var excludedLower = new HashSet<string>(excludedAppIds.Select(s => s.Trim()), StringComparer.OrdinalIgnoreCase);
+        var firstActivated = false;
+
+        Win32Interop.EnumWindows((hwnd, _) =>
+        {
+            if (!IsWorkspaceCandidateWindow(hwnd)) return true;
+            var appId = GetProcessAppId(hwnd);
+            if (string.IsNullOrWhiteSpace(appId)) return true;
+
+            if (assignedLower.Contains(appId))
+            {
+                if (Win32Interop.IsIconic(hwnd))
+                {
+                    Win32Interop.ShowWindow(hwnd, Win32Interop.SW_RESTORE);
+                }
+                if (!firstActivated)
+                {
+                    Win32Interop.SetForegroundWindow(hwnd);
+                    firstActivated = true;
+                }
+            }
+            else if (hideOtherApps && !excludedLower.Contains(appId))
+            {
+                if (!Win32Interop.IsIconic(hwnd) && !IsCloakedWindow(hwnd))
+                {
+                    Win32Interop.ShowWindow(hwnd, Win32Interop.SW_MINIMIZE);
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
+    }
+
+    private bool IsWorkspaceCandidateWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !Win32Interop.IsWindow(hwnd)) return false;
+        if (hwnd == Win32Interop.GetShellWindow()) return false;
+        if (!Win32Interop.IsWindowVisible(hwnd)) return false;
+
+        Win32Interop.GetWindowThreadProcessId(hwnd, out var pid);
+        if (pid == 0 || pid == _ownPid) return false;
+
+        var style = Win32Interop.GetWindowLongPtr(hwnd, Win32Interop.GWL_STYLE);
+        if ((style & Win32Interop.WS_CHILD) != 0 || (style & Win32Interop.WS_DISABLED) != 0) return false;
+
+        var exStyle = Win32Interop.GetWindowLongPtr(hwnd, Win32Interop.GWL_EXSTYLE);
+        if ((exStyle & Win32Interop.WS_EX_TOOLWINDOW) != 0) return false;
+
+        var className = Win32Interop.GetWindowClassName(hwnd);
+        if (IgnoredClasses.Contains(className)) return false;
+
+        return true;
+    }
+
+    private static bool IsCloakedWindow(IntPtr hwnd) =>
+        Win32Interop.DwmGetWindowAttribute(hwnd, Win32Interop.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 &&
+        cloaked != 0;
+
     public bool IsManageableWindow(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero || !Win32Interop.IsWindow(hwnd)) return false;

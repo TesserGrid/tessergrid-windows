@@ -59,6 +59,13 @@ public readonly record struct ShortcutModifiers(
 
 public sealed record ShortcutBinding(string Key, ShortcutModifiers Modifiers)
 {
+    public static bool BindingsEqual(ShortcutBinding? a, ShortcutBinding? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        return string.Equals(a.CanonicalKey(), b.CanonicalKey(), StringComparison.Ordinal);
+    }
+
     public string FormatDisplay()
     {
         var parts = new List<string>();
@@ -179,6 +186,8 @@ public sealed record ShortcutBinding(string Key, ShortcutModifiers Modifiers)
         _ => key,
     };
 }
+
+public sealed record NamedShortcutEntry(string Id, string Label, ShortcutBinding Binding);
 
 public static class ShortcutCatalog
 {
@@ -326,6 +335,49 @@ public static class ShortcutCatalog
             if (reasons.Count > 0)
             {
                 conflicts[action] = reasons;
+            }
+        }
+        return conflicts;
+    }
+
+    public static Dictionary<string, List<string>> FindAllConflicts(
+        IReadOnlyList<NamedShortcutEntry> entries,
+        IReadOnlySet<string>? failedIds = null)
+    {
+        var bySig = new Dictionary<string, List<NamedShortcutEntry>>(StringComparer.Ordinal);
+        foreach (var entry in entries)
+        {
+            var sig = entry.Binding.CanonicalKey();
+            if (!bySig.TryGetValue(sig, out var list))
+            {
+                list = [];
+                bySig[sig] = list;
+            }
+            list.Add(entry);
+        }
+
+        var conflicts = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var entry in entries)
+        {
+            var reasons = new List<string>();
+            var sig = entry.Binding.CanonicalKey();
+            if (bySig.TryGetValue(sig, out var peers))
+            {
+                foreach (var peer in peers)
+                {
+                    if (!string.Equals(peer.Id, entry.Id, StringComparison.Ordinal))
+                    {
+                        reasons.Add($"Duplicates \"{peer.Label}\"");
+                    }
+                }
+            }
+            if (failedIds is not null && failedIds.Contains(entry.Id))
+            {
+                reasons.Add("Could not register hotkey (in use by Windows or another app)");
+            }
+            if (reasons.Count > 0)
+            {
+                conflicts[entry.Id] = reasons;
             }
         }
         return conflicts;
