@@ -22,7 +22,8 @@
                Height="52"
                VerticalAlignment="Center"
                Margin="0,0,16,0"
-               AutomationProperties.AccessibilityView="Raw" />
+               Focusable="False"
+               IsHitTestVisible="False" />
 
         <StackPanel Grid.Column="1" VerticalAlignment="Center">
             <TextBlock x:Name="HeadingText"
