@@ -31,6 +31,8 @@ public sealed record LogicalWorkspace
     public bool HideOtherApps { get; init; } = true;
     /// <summary>Optional global keyboard shortcut (e.g., <c>Alt+W</c>) to switch straight to this workspace.</summary>
     public ShortcutBinding? Shortcut { get; init; }
+    /// <summary>Optional global keyboard shortcut (e.g., <c>Shift+Alt+W</c>) to send the focused window's app into this workspace.</summary>
+    public ShortcutBinding? MoveWindowShortcut { get; init; }
 
     /// <summary>Trimmed display name with a clean fallback if the user cleared the text field.</summary>
     public string DisplayName
@@ -49,7 +51,8 @@ public sealed record LogicalWorkspace
         string? layoutId = null,
         IEnumerable<string>? assignedAppIdentifiers = null,
         bool hideOtherApps = true,
-        ShortcutBinding? shortcut = null)
+        ShortcutBinding? shortcut = null,
+        ShortcutBinding? moveWindowShortcut = null)
     {
         var resolvedId = string.IsNullOrWhiteSpace(id)
             ? Guid.NewGuid().ToString("D").ToUpperInvariant()
@@ -65,6 +68,11 @@ public sealed record LogicalWorkspace
                                !string.IsNullOrWhiteSpace(shortcut.Key)
             ? shortcut
             : null;
+        var resolvedMoveShortcut = moveWindowShortcut is not null &&
+                                   moveWindowShortcut.Modifiers.HasAny &&
+                                   !string.IsNullOrWhiteSpace(moveWindowShortcut.Key)
+            ? moveWindowShortcut
+            : null;
 
         return new LogicalWorkspace
         {
@@ -75,6 +83,7 @@ public sealed record LogicalWorkspace
             AssignedAppIdentifiers = NormalizeAppIdentifiers(assignedAppIdentifiers),
             HideOtherApps = hideOtherApps,
             Shortcut = resolvedShortcut,
+            MoveWindowShortcut = resolvedMoveShortcut,
         };
     }
 

@@ -24,16 +24,57 @@ public sealed record UpdateEvaluationResult(
 
 public static class UpdateReleaseEvaluator
 {
+    public const string WindowsReleasesPageUrl =
+        "https://github.com/TesserGrid/tessergrid-windows/releases";
     public const string AllowedWindowsDownloadPrefix =
         "https://github.com/TesserGrid/tessergrid-windows/releases/download/";
+    public const string AllowedWindowsReleasePagePrefix =
+        "https://github.com/TesserGrid/tessergrid-windows/";
     public const long MaxDownloadBytes = 250L * 1024 * 1024; // 250 MB safety cap
+    public static readonly TimeSpan AutoCheckInterval = TimeSpan.FromHours(24);
+
+    private static bool HasDotSegmentTraversal(string rawUrl)
+    {
+        var pathPart = rawUrl.Split(['?', '#'], 2)[0];
+        foreach (var seg in pathPart.Split('/'))
+        {
+            string decoded;
+            try
+            {
+                decoded = Uri.UnescapeDataString(seg);
+            }
+            catch
+            {
+                decoded = seg;
+            }
+            if (decoded is ".." or ".") return true;
+        }
+        return false;
+    }
 
     public static bool IsAllowedDownloadUrl(string? url, string allowedPrefix = AllowedWindowsDownloadPrefix)
     {
-        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (string.IsNullOrWhiteSpace(url) || HasDotSegmentTraversal(url)) return false;
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
         return string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase) &&
                uri.AbsoluteUri.StartsWith(allowedPrefix, StringComparison.Ordinal);
+    }
+
+    public static bool IsAllowedReleasePageUrl(string? url, string allowedPrefix = AllowedWindowsReleasePagePrefix)
+    {
+        if (string.IsNullOrWhiteSpace(url) || HasDotSegmentTraversal(url)) return false;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        return string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase) &&
+               uri.AbsoluteUri.StartsWith(allowedPrefix, StringComparison.Ordinal);
+    }
+
+    public static bool IsAutomaticCheckDue(DateTimeOffset? lastCheckUtc, DateTimeOffset? nowUtc = null)
+    {
+        if (!lastCheckUtc.HasValue) return true;
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        return now - lastCheckUtc.Value >= AutoCheckInterval;
     }
 
     public static string? ExtractSha256(string? digest)
@@ -99,18 +140,19 @@ public static class UpdateReleaseEvaluator
             var tag = root.TryGetProperty("tag_name", out var tagEl) && tagEl.ValueKind == JsonValueKind.String
                 ? tagEl.GetString()
                 : null;
-            var htmlUrl = root.TryGetProperty("html_url", out var urlEl) && urlEl.ValueKind == JsonValueKind.String
+            var rawHtmlUrl = root.TryGetProperty("html_url", out var urlEl) && urlEl.ValueKind == JsonValueKind.String
                 ? urlEl.GetString()
                 : null;
             var title = root.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(nameEl.GetString())
                 ? nameEl.GetString()!
                 : $"TesserGrid {tag}";
 
-            if (string.IsNullOrWhiteSpace(tag) || string.IsNullOrWhiteSpace(htmlUrl) ||
+            if (string.IsNullOrWhiteSpace(tag) || string.IsNullOrWhiteSpace(rawHtmlUrl) ||
                 !SemanticVersion.TryParse(tag, out var remoteVersion))
             {
                 return new UpdateEvaluationResult(null, false, "Could not parse release metadata from GitHub.");
             }
+            var htmlUrl = IsAllowedReleasePageUrl(rawHtmlUrl) ? rawHtmlUrl! : WindowsReleasesPageUrl;
 
             var currentVersion = SemanticVersion.TryParse(currentVersionString, out var parsedCurrent)
                 ? parsedCurrent

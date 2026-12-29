@@ -97,6 +97,58 @@ internal sealed class UpdateChecker
         }
     }
 
+    public async Task CheckAutomaticallyIfDueAsync(bool enabled)
+    {
+        if (!enabled || IsBusy) return;
+        var stampPath = GetLastAutoCheckStampPath();
+        DateTimeOffset? lastCheck = null;
+        try
+        {
+            if (File.Exists(stampPath) &&
+                long.TryParse(File.ReadAllText(stampPath).Trim(), out var unixSec) &&
+                unixSec > 0)
+            {
+                lastCheck = DateTimeOffset.FromUnixTimeSeconds(unixSec);
+            }
+        }
+        catch
+        {
+            // Ignore unreadable stamp
+        }
+
+        if (!UpdateReleaseEvaluator.IsAutomaticCheckDue(lastCheck)) return;
+
+        var result = await CheckForUpdatesAsync();
+        if (result is UpdateCheckState.UpToDate or UpdateCheckState.Available)
+        {
+            try
+            {
+                var dir = Path.GetDirectoryName(stampPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(stampPath, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString());
+            }
+            catch
+            {
+                // Ignore stamp write failure
+            }
+        }
+        else if (result is UpdateCheckState.Failed)
+        {
+            // Do not suppress retries for 24h or surface an unrequested error on transient offline startup.
+            SetState(new UpdateCheckState.Idle());
+        }
+    }
+
+    private static string GetLastAutoCheckStampPath()
+    {
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        if (string.IsNullOrWhiteSpace(appData))
+        {
+            appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config");
+        }
+        return Path.Combine(appData, "TesserGrid", "last-update-check.txt");
+    }
+
     public async Task<UpdateCheckState> CheckForUpdatesAsync()
     {
         if (IsBusy) return State;

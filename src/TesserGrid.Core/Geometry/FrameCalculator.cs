@@ -460,4 +460,127 @@ public static class FrameCalculator
         var dy = a.Y - b.Y;
         return dx * dx + dy * dy;
     }
+
+    // Quick Snap Targets (Halves, Quarters, Direct Tile Index, Center)
+
+    private static readonly string[] QuickSnapKeys =
+    [
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
+        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J",
+        "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T",
+        "U", "V", "W", "X", "Y", "Z",
+    ];
+
+    public static string? QuickSnapKeyLabel(int oneBasedIndex)
+    {
+        if (oneBasedIndex < 1 || oneBasedIndex > QuickSnapKeys.Length) return null;
+        return QuickSnapKeys[oneBasedIndex - 1];
+    }
+
+    public static int? OneBasedTileIndexForQuickSnapKey(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return null;
+        var norm = key.Trim().ToUpperInvariant();
+        var idx = Array.IndexOf(QuickSnapKeys, norm);
+        return idx >= 0 ? idx + 1 : null;
+    }
+
+    public static SnapTarget? TileTarget(int oneBasedIndex, GridLayout layout, GridRect container)
+    {
+        if (oneBasedIndex < 1) return null;
+        var tiles = ResolveTiles(layout, container);
+        if (oneBasedIndex > tiles.Count) return null;
+        return SnapTarget.FromTile(tiles[oneBasedIndex - 1]);
+    }
+
+    public static SnapTarget HalfTarget(GridDirection edge, GridLayout layout, GridRect container)
+    {
+        if (!layout.IsMosaic)
+        {
+            var maxRow = Math.Max(0, layout.RowCount - 1);
+            var maxCol = Math.Max(0, layout.ColumnCount - 1);
+            var midCol = Math.Max(0, (layout.ColumnCount / 2) - 1);
+            var midRow = Math.Max(0, (layout.RowCount / 2) - 1);
+            return edge switch
+            {
+                GridDirection.Left => SnapTarget.FromRegular(new CellSpan(0, maxRow, 0, midCol)),
+                GridDirection.Right => SnapTarget.FromRegular(new CellSpan(
+                    0,
+                    maxRow,
+                    layout.ColumnCount >= 2 ? Math.Min(maxCol, midCol + 1) : 0,
+                    maxCol)),
+                GridDirection.Up => SnapTarget.FromRegular(new CellSpan(0, midRow, 0, maxCol)),
+                _ => SnapTarget.FromRegular(new CellSpan(
+                    layout.RowCount >= 2 ? Math.Min(maxRow, midRow + 1) : 0,
+                    maxRow,
+                    0,
+                    maxCol)),
+            };
+        }
+
+        var rect = container.Standardized();
+        var halfRect = edge switch
+        {
+            GridDirection.Left => new GridRect(rect.MinX, rect.MinY, rect.Width / 2.0, rect.Height),
+            GridDirection.Right => new GridRect(rect.MidX, rect.MinY, rect.Width / 2.0, rect.Height),
+            GridDirection.Up => new GridRect(rect.MinX, rect.MinY, rect.Width, rect.Height / 2.0),
+            _ => new GridRect(rect.MinX, rect.MidY, rect.Width, rect.Height / 2.0),
+        };
+        return NearestTarget(halfRect, layout, rect);
+    }
+
+    public static SnapTarget QuarterTarget(
+        GridDirection horizontal,
+        GridDirection vertical,
+        GridLayout layout,
+        GridRect container)
+    {
+        if (!layout.IsMosaic)
+        {
+            var maxRow = Math.Max(0, layout.RowCount - 1);
+            var maxCol = Math.Max(0, layout.ColumnCount - 1);
+            var midCol = Math.Max(0, (layout.ColumnCount / 2) - 1);
+            var midRow = Math.Max(0, (layout.RowCount / 2) - 1);
+            var colStart = horizontal == GridDirection.Right && layout.ColumnCount >= 2
+                ? Math.Min(maxCol, midCol + 1)
+                : 0;
+            var colEnd = horizontal == GridDirection.Right ? maxCol : midCol;
+            var rowStart = vertical == GridDirection.Down && layout.RowCount >= 2
+                ? Math.Min(maxRow, midRow + 1)
+                : 0;
+            var rowEnd = vertical == GridDirection.Down ? maxRow : midRow;
+            return SnapTarget.FromRegular(new CellSpan(rowStart, rowEnd, colStart, colEnd));
+        }
+
+        var rect = container.Standardized();
+        var qx = horizontal == GridDirection.Right ? rect.MidX : rect.MinX;
+        var qy = vertical == GridDirection.Down ? rect.MidY : rect.MinY;
+        var quarterRect = new GridRect(qx, qy, rect.Width / 2.0, rect.Height / 2.0);
+        return NearestTarget(quarterRect, layout, rect);
+    }
+
+    public static GridRect CenteredRect(
+        double windowWidth,
+        double windowHeight,
+        GridRect container,
+        double outerMargin = 0)
+    {
+        var rect = container.Standardized();
+        var safeMargin = double.IsFinite(outerMargin) ? Math.Max(0, outerMargin) : 0;
+        var usableWidth = Math.Max(1.0, rect.Width - 2.0 * safeMargin);
+        var usableHeight = Math.Max(1.0, rect.Height - 2.0 * safeMargin);
+        var width = double.IsFinite(windowWidth) && windowWidth > 0
+            ? Math.Min(windowWidth, usableWidth)
+            : usableWidth;
+        var height = double.IsFinite(windowHeight) && windowHeight > 0
+            ? Math.Min(windowHeight, usableHeight)
+            : usableHeight;
+        var x = Math.Round(rect.MinX + safeMargin + (usableWidth - width) / 2.0, MidpointRounding.AwayFromZero);
+        var y = Math.Round(rect.MinY + safeMargin + (usableHeight - height) / 2.0, MidpointRounding.AwayFromZero);
+        return new GridRect(
+            x,
+            y,
+            Math.Max(1.0, Math.Round(width, MidpointRounding.AwayFromZero)),
+            Math.Max(1.0, Math.Round(height, MidpointRounding.AwayFromZero)));
+    }
 }

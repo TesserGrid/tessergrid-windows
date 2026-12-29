@@ -139,6 +139,8 @@ public static class ModifierLabels
 
 public sealed record AppSettings
 {
+    /// <summary>Master pause switch suspending drag-to-snap, linked resizing, rules, and hotkeys (except TogglePause).</summary>
+    public bool IsPaused { get; init; } = false;
     public bool EnableDragToSnap { get; init; } = true;
     /// <summary>Default on Windows is Shift (matching FancyZones ergonomics without triggering the Start menu).</summary>
     public DragTriggerModifier DragTrigger { get; init; } = DragTriggerModifier.Shift;
@@ -147,6 +149,24 @@ public sealed record AppSettings
     public bool EnableDividerAutoSpan { get; init; } = true;
     public bool EnableLinkedWindowResizing { get; init; } = true;
     public bool LockGridLayout { get; init; } = false;
+    /// <summary>When <c>true</c>, restores a snapped window's pre-snap size when dragged away normally (unsnap).</summary>
+    public bool RestoreSizeOnUnsnap { get; init; } = true;
+    /// <summary>When <c>true</c>, dragging a window to the top edge opens the grid overlay and left/right edges snap to halves.</summary>
+    public bool EnableEdgeSnapping { get; init; } = false;
+    /// <summary>Optional activation delay in milliseconds (0..500) before showing the overlay when DragTrigger == None.</summary>
+    public int DragActivationDelayMs { get; init; } = 0;
+    /// <summary>Whether to show snap flash &amp; toast HUDs for keyboard actions.</summary>
+    public bool ShowVisualFeedback { get; init; } = true;
+    /// <summary>Opacity multiplier (0.4..1.0) applied to the drag-to-snap and Quick Snap overlays.</summary>
+    public double OverlayOpacity { get; init; } = 1.0;
+    /// <summary>Whether to automatically realign snapped windows when display resolution, DPI, or taskbar bounds change.</summary>
+    public bool AutoRealignOnDisplayChange { get; init; } = true;
+    /// <summary>Opt-in automatic update checks against GitHub Releases (at most once every 24 hours; off by default).</summary>
+    public bool CheckForUpdatesAutomatically { get; init; } = false;
+    /// <summary>When <c>true</c>, switches to the destination Desktop after moving a window to another Virtual Desktop.</summary>
+    public bool FollowWindowToDesktop { get; init; } = true;
+    /// <summary>When <c>true</c>, re-snaps a window moved to another Desktop onto that Desktop's active grid layout.</summary>
+    public bool RealignWindowOnDesktopMove { get; init; } = true;
     /// <summary>When <c>true</c>, displays the active App Workspace or custom Virtual Desktop name in the System Tray tooltip/indicator.</summary>
     public bool ShowWorkspaceNameInMenuBar { get; init; } = false;
     public bool LaunchAtLogin { get; init; } = false;
@@ -154,6 +174,13 @@ public sealed record AppSettings
     public IReadOnlyList<string> ExcludedAppIdentifiers { get; init; } = [];
     public IReadOnlyDictionary<ShortcutAction, ShortcutBinding> Shortcuts { get; init; } =
         ShortcutCatalog.DefaultWindowsShortcuts();
+    /// <summary>Actions explicitly cleared by the user so future schema migrations will not re-seed their defaults.</summary>
+    public IReadOnlySet<ShortcutAction> ClearedShortcutActions { get; init; } = new HashSet<ShortcutAction>();
 
     public static AppSettings CreateDefault() => new();
+
+    public static int SanitizeDragActivationDelayMs(int value) => Math.Clamp(value, 0, 500);
+
+    public static double SanitizeOverlayOpacity(double value) =>
+        double.IsFinite(value) ? Math.Clamp(value, 0.4, 1.0) : 1.0;
 }

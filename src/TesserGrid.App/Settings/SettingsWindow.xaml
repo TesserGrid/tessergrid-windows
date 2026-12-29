@@ -13,6 +13,15 @@
             <TabItem Header="General">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14">
                     <StackPanel x:Name="GeneralPanel" MaxWidth="660" HorizontalAlignment="Left">
+                        <CheckBox x:Name="PauseCheck"
+                                  Content="Pause TesserGrid (temporarily disable snapping, shortcuts &amp; app rules)"
+                                  FontWeight="SemiBold"
+                                  Margin="0,0,0,12"
+                                  Checked="OnGeneralChanged"
+                                  Unchecked="OnGeneralChanged" />
+
+                        <Separator Margin="0,0,0,14" />
+
                         <TextBlock Text="Drag-to-Snap" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
 
                         <CheckBox x:Name="EnableDragCheck"
@@ -30,6 +39,25 @@
                             <ComboBox x:Name="DragTriggerCombo" Grid.Column="1" Width="260" HorizontalAlignment="Left" AutomationProperties.Name="Drag-to-Snap Activation Key" SelectionChanged="OnGeneralComboChanged" />
                         </Grid>
 
+                        <Grid Margin="20,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="190" />
+                                <ColumnDefinition Width="220" />
+                                <ColumnDefinition Width="70" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Activation Delay:" VerticalAlignment="Center" ToolTip="Delay before the drag overlay appears when Activation Key is None (Always On)." />
+                            <Slider x:Name="DragDelaySlider"
+                                    Grid.Column="1"
+                                    Minimum="0"
+                                    Maximum="500"
+                                    TickFrequency="50"
+                                    IsSnapToTickEnabled="True"
+                                    VerticalAlignment="Center"
+                                    AutomationProperties.Name="Overlay Activation Delay in milliseconds"
+                                    ValueChanged="OnDragDelayChanged" />
+                            <TextBlock x:Name="DragDelayText" Grid.Column="2" Text="0 ms" VerticalAlignment="Center" Margin="10,0,0,0" />
+                        </Grid>
+
                         <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="210" />
@@ -38,6 +66,18 @@
                             <TextBlock Text="Sweep-Span Key:" VerticalAlignment="Center" />
                             <ComboBox x:Name="SweepModifierCombo" Grid.Column="1" Width="260" HorizontalAlignment="Left" AutomationProperties.Name="Sweep-Span Key" SelectionChanged="OnGeneralComboChanged" />
                         </Grid>
+
+                        <CheckBox x:Name="RestoreUnsnapCheck"
+                                  Content="Restore original window size on drag (unsnap)"
+                                  Margin="0,4,0,8"
+                                  Checked="OnGeneralChanged"
+                                  Unchecked="OnGeneralChanged" />
+
+                        <CheckBox x:Name="EdgeSnapCheck"
+                                  Content="Drag-to-edge snapping (top edge = grid overlay, left/right edges = halves)"
+                                  Margin="0,0,0,8"
+                                  Checked="OnGeneralChanged"
+                                  Unchecked="OnGeneralChanged" />
 
                         <CheckBox x:Name="AutoSpanCheck"
                                   Content="Auto-Span Across Dividers &amp; Corners"
@@ -66,6 +106,41 @@
 
                         <Separator Margin="0,4,0,14" />
 
+                        <TextBlock Text="Appearance &amp; Behavior" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="210" />
+                                <ColumnDefinition Width="220" />
+                                <ColumnDefinition Width="60" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Overlay Opacity:" VerticalAlignment="Center" />
+                            <Slider x:Name="OverlayOpacitySlider"
+                                    Grid.Column="1"
+                                    Minimum="40"
+                                    Maximum="100"
+                                    TickFrequency="5"
+                                    IsSnapToTickEnabled="True"
+                                    VerticalAlignment="Center"
+                                    AutomationProperties.Name="Overlay Opacity percentage"
+                                    ValueChanged="OnOverlayOpacityChanged" />
+                            <TextBlock x:Name="OverlayOpacityText" Grid.Column="2" Text="92%" VerticalAlignment="Center" Margin="10,0,0,0" />
+                        </Grid>
+
+                        <CheckBox x:Name="VisualFeedbackCheck"
+                                  Content="Show visual feedback (snap highlight flash &amp; toast HUD)"
+                                  Margin="0,0,0,8"
+                                  Checked="OnGeneralChanged"
+                                  Unchecked="OnGeneralChanged" />
+
+                        <CheckBox x:Name="AutoRealignCheck"
+                                  Content="Auto-realign snapped windows on display changes"
+                                  Margin="0,0,0,16"
+                                  Checked="OnGeneralChanged"
+                                  Unchecked="OnGeneralChanged" />
+
+                        <Separator Margin="0,4,0,14" />
+
                         <TextBlock Text="Grid Resizing &amp; Protection" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
 
                         <CheckBox x:Name="LinkedResizeCheck"
@@ -91,6 +166,12 @@
 
                         <CheckBox x:Name="LaunchAtLoginCheck"
                                   Content="Launch TesserGrid at Windows sign-in"
+                                  Margin="0,0,0,8"
+                                  Checked="OnGeneralChanged"
+                                  Unchecked="OnGeneralChanged" />
+
+                        <CheckBox x:Name="AutoUpdateCheck"
+                                  Content="Check for updates automatically (daily)"
                                   Margin="0,0,0,12"
                                   Checked="OnGeneralChanged"
                                   Unchecked="OnGeneralChanged" />
@@ -290,7 +371,19 @@
                                    FontSize="11.5"
                                    Opacity="0.72"
                                    TextWrapping="Wrap"
-                                   Margin="22,0,0,16" />
+                                   Margin="22,0,0,12" />
+
+                        <CheckBox x:Name="FollowWindowToDesktopCheck"
+                                  Content="Follow window when moving it to another Virtual Desktop"
+                                  Margin="0,0,0,6"
+                                  Checked="OnWorkspaceBehaviorChanged"
+                                  Unchecked="OnWorkspaceBehaviorChanged" />
+
+                        <CheckBox x:Name="RealignWindowOnDesktopMoveCheck"
+                                  Content="Re-snap window to target desktop’s grid after moving"
+                                  Margin="0,0,0,16"
+                                  Checked="OnWorkspaceBehaviorChanged"
+                                  Unchecked="OnWorkspaceBehaviorChanged" />
 
                         <Separator Margin="0,0,0,14" />
 
@@ -343,6 +436,66 @@
                         <StackPanel x:Name="DesktopsListPanel" />
                     </StackPanel>
                 </ScrollViewer>
+            </TabItem>
+
+            <!-- APP RULES TAB -->
+            <TabItem Header="App Rules">
+                <DockPanel Margin="14">
+                    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+                        <TextBlock Text="Automatically snap newly opened windows from matching apps to a specific tile, grid layout, or monitor."
+                                   TextWrapping="Wrap"
+                                   Opacity="0.8"
+                                   Margin="0,0,0,12" />
+
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <ComboBox x:Name="RuleRunningAppCombo"
+                                      Width="230"
+                                      Margin="0,0,8,0"
+                                      AutomationProperties.Name="Running application for rule"
+                                      SelectionChanged="OnRuleRunningAppChanged" />
+                            <Button Content="Refresh" Padding="10,4" Margin="0,0,8,0" Click="OnRefreshRuleAppsClick" />
+                            <TextBox x:Name="RuleAppTextBox"
+                                     Width="200"
+                                     Height="26"
+                                     VerticalContentAlignment="Center"
+                                     AutomationProperties.Name="Application executable identifier"
+                                     ToolTip="Process executable name (e.g. code.exe)" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <TextBlock Text="Title contains:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                            <TextBox x:Name="RuleTitleTextBox"
+                                     Width="180"
+                                     Height="26"
+                                     VerticalContentAlignment="Center"
+                                     Margin="0,0,10,0"
+                                     AutomationProperties.Name="Optional window title filter"
+                                     ToolTip="Optional case-insensitive window title substring" />
+                            <TextBlock Text="Tile:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                            <ComboBox x:Name="RuleTileCombo"
+                                      Width="88"
+                                      Margin="0,0,10,0"
+                                      AutomationProperties.Name="Target tile number" />
+                            <TextBlock Text="Layout:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                            <ComboBox x:Name="RuleLayoutCombo"
+                                      Width="160"
+                                      AutomationProperties.Name="Optional target layout" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Monitor:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                            <ComboBox x:Name="RuleDisplayCombo"
+                                      Width="240"
+                                      Margin="0,0,10,0"
+                                      AutomationProperties.Name="Optional target monitor" />
+                            <Button Content="Add Rule" Padding="14,4" FontWeight="SemiBold" Click="OnAddWindowRuleClick" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="WindowRulesListPanel" />
+                    </ScrollViewer>
+                </DockPanel>
             </TabItem>
 
             <!-- EXCLUDED APPS TAB -->

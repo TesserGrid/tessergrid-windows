@@ -2,14 +2,16 @@
 
 **Customizable regular & dynamic mosaic window tiling for Windows 10 and Windows 11.**
 
-TesserGrid is a native C# / .NET 8 WPF + Win32 port of [TesserGrid for macOS](https://github.com/TesserGrid/tessergrid-macos) with full feature parity (v0.2.0) and 100% cross-platform layout JSON compatibility with macOS and [Linux](https://github.com/TesserGrid/tessergrid-linux).
+TesserGrid is a native C# / .NET 8 WPF + Win32 port of [TesserGrid for macOS](https://github.com/TesserGrid/tessergrid-macos) with full feature parity (v0.2.2) and 100% cross-platform layout JSON compatibility with macOS and [Linux](https://github.com/TesserGrid/tessergrid-linux).
 
 ---
 
 ## Features
 
 - **Regular & Dynamic Mosaic Grids** — Use classic rows × columns or split any individual tile horizontally/vertically into asymmetric layouts (*Focus + Stack*, *Ultrawide Bento*, *Dashboard 1 + 3*, or custom trees).
-- **Drag-to-Snap Overlay** — Hold `Shift` (configurable: `Shift`, `Win`, `Alt`, `Ctrl`, or `None`) while dragging any window to preview grid tiles. Hold the secondary sweep key (`Alt` by default) to sweep across multiple tiles, or hover over a divider/corner to auto-span. Right-click cancels.
+- **Drag-to-Snap Overlay, Edge Snapping & Restore on Unsnap** — Hold `Shift` (configurable: `Shift`, `Win`, `Alt`, `Ctrl`, or `None`) while dragging any window to preview grid tiles. Hold the secondary sweep key (`Alt` by default) to sweep across multiple tiles, or hover over a divider/corner to auto-span. Supports optional **Drag-to-Edge Snapping** (top edge = grid, left/right = halves), **Restore Original Size on Unsnap**, configurable **Overlay Opacity** (`40–100%`), and **Activation Delay** (`0–500 ms`). Right-click or `Esc` cancels.
+- **Quick Snap Overlay, Halves/Quarters, Swap, Center, Auto-Tile & Pause** — Launch the interactive **Quick Snap Overlay** (`Ctrl+Alt+Space`, keys `1–9`/`0`/`A–Z`, Numpad, Arrows & `Shift` spanning), snap to Halves & Quarters, **Center Window** (`Ctrl+Alt+C`), **Swap Windows** with adjacent grid tiles, **Auto-Tile All Open Windows**, or toggle **Pause / Resume TesserGrid**.
+- **Per-App Auto-Snap Rules** — Automatically snap newly opened windows matching an app executable (with optional window title filter, tile, layout, and monitor overrides) via **Settings → App Rules**.
 - **Linked Window Resizing & Grid Lock** — Dragging a snapped window's edge dynamically shifts the shared grid divider and resizes adjacent snapped windows in lockstep. Toggle **Lock Grid Layout** (`Ctrl+Alt+L` or system tray) to protect dividers from accidental edits.
 - **Full Interactive Grid Editor (`Ctrl+Alt+G`)** — Fullscreen visual editor with:
   - Draggable dividers with live percentage badges and `Shift` 5% snap ruler guides
@@ -17,10 +19,10 @@ TesserGrid is a native C# / .NET 8 WPF + Win32 port of [TesserGrid for macOS](ht
   - 50-step Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`) with drag/slider/name coalescing
   - **Default** vs **Custom** preset grouping with automatic non-destructive forking when editing a Default preset
   - Unsaved-changes confirmation guards, Top/Bottom HUD flip, per-preset Window Gap & Screen Margin sliders, and Reset All Grids
-- **Hybrid Named Workspaces & Virtual Desktops** — Create named **App Workspaces** (with starter templates like *Work* `Alt+W` and *Comms* `Alt+C`) that pair a grid layout, optional pinned apps (with optional *Hide other apps on switch*), and a 1-keystroke global shortcut, or rename native Windows Virtual Desktops with custom shortcuts and an optional multi-monitor System Tray workspace indicator (`Work · Docs`).
-- **Multi-Monitor & Virtual Desktop Support** — Per-monitor DPI v2 (`PerMonitorV2`) precision, DWM invisible border compensation (snapped windows align flush to the exact pixel), automatic monitor name disambiguation, and per-Windows Virtual Desktop layout overrides.
-- **19 Customizable Global Shortcuts** — Move, Expand, Shrink, Move to Next/Previous Display, Snap Full Grid, Undo Last Snap (20-step per-window history), Open Grid Editor, Cycle Layout, and Toggle Lock Grid Layout — with live Windows hotkey conflict detection.
-- **Portable JSON Layout Import/Export** — Import `.json` layout bundles exported from TesserGrid on macOS or Linux and vice versa.
+- **Hybrid Named Workspaces & Virtual Desktops** — Create named **App Workspaces** (with starter templates like *Work* `Alt+W` and *Comms* `Alt+C`) pairing a grid layout, optional pinned apps, and switch / send-app hotkeys; rename native Windows Virtual Desktops with custom switch & move-window hotkeys (`IVirtualDesktopManager`), configurable follow/re-snap behavior, and an optional multi-monitor System Tray workspace indicator (`Work · Docs`).
+- **Multi-Monitor & Virtual Desktop Support** — Per-monitor DPI v2 (`PerMonitorV2`) precision, DWM invisible border compensation (snapped windows align flush to the exact pixel), automatic monitor name disambiguation, auto-realign on display changes, and per-Windows Virtual Desktop layout overrides.
+- **38 Customizable Global Shortcuts** — Move, Swap, Expand, Shrink, Move to Next/Previous Display or Desktop, Halves & Quarters, Center Window, Quick Snap Overlay, Auto-Tile All Windows, Snap Full Grid, Undo Last Snap (20-step per-window history), Open Grid Editor, Cycle Next/Previous Layout, Toggle Lock Grid Layout, and Pause/Resume — with live Windows hotkey conflict detection and F1–F20/Numpad/Navigation key support.
+- **Portable JSON Layout Import/Export & Localization** — Import `.json` layout bundles exported from TesserGrid on macOS or Linux (with automatic built-in preset deduplication), plus built-in English & Brazilian Portuguese (`pt-BR`) localization.
 
 ---
 
@@ -34,13 +36,15 @@ Designed to avoid conflicts with built-in Windows Aero Snap (`Win+Arrows`) and V
 | Move to Next / Previous Display | `Ctrl + Alt + Win + → / ←` |
 | Expand Span (Left / Right / Up / Down) | `Ctrl + Alt + Shift + ← / → / ↑ / ↓` |
 | Shrink Span (Right / Left / Bottom / Top) | `Ctrl + Shift + Win + ← / → / ↑ / ↓` |
+| Quick Snap Overlay | `Ctrl + Alt + Space` |
+| Center Window | `Ctrl + Alt + C` |
 | Snap to Full Grid | `Ctrl + Alt + Enter` |
 | Undo Last Snap | `Ctrl + Alt + Z` |
 | Open Interactive Grid Editor | `Ctrl + Alt + G` |
-| Cycle Next Grid Layout | `Ctrl + Alt + ]` |
+| Cycle Next / Previous Grid Layout | `Ctrl + Alt + ]` / `Ctrl + Alt + [` |
 | Toggle Lock Grid Layout | `Ctrl + Alt + L` |
 
-All shortcuts can be customized or cleared in **Settings → Shortcuts**.
+Additional optional actions (Halves & Quarters, Swap Window, Move to Next/Previous Desktop, Tile All Open Windows, Pause / Resume TesserGrid) are available to bind in **Settings → Shortcuts**.
 
 ---
 

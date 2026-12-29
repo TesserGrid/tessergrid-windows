@@ -1,11 +1,12 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Shapes;
 using System.Windows.Threading;
 using TesserGrid.App.Native;
 using TesserGrid.Core.Geometry;
+using TesserGrid.Core.Localization;
 using TesserGrid.Core.Models;
 using TesserGrid.Core.Runtime;
 
@@ -15,11 +16,20 @@ public partial class OverlayWindow : Window
 {
     private readonly DispatcherTimer _autoHideTimer;
     private bool _isShowing;
+    private bool _isQuickSnapMode;
+    private QuickSnapOverlayState? _quickSnapState;
+    private SnapTarget? _quickSnapHighlight;
+    private bool _quickSnapIsShiftSpanning;
+    private Action<SnapTarget>? _quickSnapOnSelect;
+    private Action? _quickSnapOnCancel;
 
     public OverlayWindow()
     {
         InitializeComponent();
+        Focusable = true;
         SourceInitialized += OnSourceInitialized;
+        PreviewKeyDown += OnQuickSnapPreviewKeyDown;
+        Deactivated += OnWindowDeactivated;
 
         _autoHideTimer = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher);
         _autoHideTimer.Tick += (_, _) => HideOverlay();
@@ -27,17 +37,36 @@ public partial class OverlayWindow : Window
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
+        ApplyClickThroughStyle(clickThrough: !_isQuickSnapMode);
+    }
+
+    private void ApplyClickThroughStyle(bool clickThrough)
+    {
+        IsHitTestVisible = !clickThrough;
+        OverlayCanvas.IsHitTestVisible = !clickThrough;
+
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
         var exStyle = Win32Interop.GetWindowLongPtr(hwnd, Win32Interop.GWL_EXSTYLE);
-        exStyle |= Win32Interop.WS_EX_TRANSPARENT | Win32Interop.WS_EX_TOOLWINDOW | Win32Interop.WS_EX_NOACTIVATE;
+        exStyle |= Win32Interop.WS_EX_TOOLWINDOW;
+        if (clickThrough)
+        {
+            exStyle |= Win32Interop.WS_EX_TRANSPARENT | Win32Interop.WS_EX_NOACTIVATE;
+        }
+        else
+        {
+            exStyle &= ~(Win32Interop.WS_EX_TRANSPARENT | Win32Interop.WS_EX_NOACTIVATE);
+        }
         Win32Interop.SetWindowLongPtr(hwnd, Win32Interop.GWL_EXSTYLE, exStyle);
     }
 
     public void ShowDragOverlay(OverlayState state)
     {
+        TeardownQuickSnap(invokeCancel: false);
         _autoHideTimer.Stop();
-        PositionOnDisplay(state.Display);
+        Opacity = Math.Clamp(state.OverlayOpacity, 0.4, 1.0);
+        ApplyClickThroughStyle(clickThrough: true);
+        PositionOnDisplay(state.Display, activate: false);
 
         var palette = SystemThemeObserver.GetCurrentPalette();
         var accent = palette.Accent;
@@ -89,16 +118,50 @@ public partial class OverlayWindow : Window
 
         HudTitleText.Text = $"{state.Layout.Name}  •  {state.Layout.SummaryLabel}";
         HudSubtitleText.Text = state.IsSweepSpanning
-            ? "Sweeping multi-tile span — release to snap • Right-click to cancel"
-            : $"Release to snap • Hold {state.SweepModifierLabel} to sweep across tiles • Right-click to cancel";
+            ? "Sweeping multi-tile span — release to snap • Right-click or Esc to cancel"
+            : $"Release to snap • Hold {state.SweepModifierLabel} to sweep across tiles • Right-click or Esc to cancel";
         HudSubtitleText.Visibility = Visibility.Visible;
         HudPill.Visibility = Visibility.Visible;
     }
 
+    public void ShowQuickSnapOverlay(
+        QuickSnapOverlayState state,
+        Action<SnapTarget> onSelect,
+        Action onCancel)
+    {
+        TeardownQuickSnap(invokeCancel: false);
+        _autoHideTimer.Stop();
+
+        _isQuickSnapMode = true;
+        _quickSnapState = state;
+        _quickSnapHighlight = state.HighlightedTarget;
+        _quickSnapIsShiftSpanning = false;
+        _quickSnapOnSelect = onSelect;
+        _quickSnapOnCancel = onCancel;
+
+        Opacity = Math.Clamp(state.OverlayOpacity, 0.4, 1.0);
+        ApplyClickThroughStyle(clickThrough: false);
+        PositionOnDisplay(state.Display, activate: true);
+        RenderQuickSnapContents();
+
+        Activate();
+        Focus();
+        Keyboard.Focus(this);
+    }
+
+    public void HideQuickSnapOverlay()
+    {
+        TeardownQuickSnap(invokeCancel: false);
+        HideOverlay();
+    }
+
     public void FlashSnapFeedback(DisplayInfo display, GridLayout layout, SnapTarget target)
     {
+        TeardownQuickSnap(invokeCancel: false);
         _autoHideTimer.Stop();
-        PositionOnDisplay(display);
+        Opacity = 1.0;
+        ApplyClickThroughStyle(clickThrough: true);
+        PositionOnDisplay(display, activate: false);
 
         var accent = SystemThemeObserver.GetAccentColor();
         var workArea = display.WorkArea;
@@ -107,7 +170,6 @@ public partial class OverlayWindow : Window
         OverlayCanvas.Children.Clear();
         HudPill.Visibility = Visibility.Collapsed;
 
-        // Subtle outlines of all tiles so user sees the grid context
         var tiles = FrameCalculator.ResolveTiles(layout, workArea);
         foreach (var tile in tiles)
         {
@@ -122,7 +184,6 @@ public partial class OverlayWindow : Window
                 labelBrush: null);
         }
 
-        // Bright highlight of snapped target
         var rect = FrameCalculator.RectForTarget(target, layout, workArea);
         DrawTileRect(
             rect,
@@ -140,8 +201,11 @@ public partial class OverlayWindow : Window
 
     public void FlashToast(DisplayInfo display, string title, string subtitle)
     {
+        TeardownQuickSnap(invokeCancel: false);
         _autoHideTimer.Stop();
-        PositionOnDisplay(display);
+        Opacity = 1.0;
+        ApplyClickThroughStyle(clickThrough: true);
+        PositionOnDisplay(display, activate: false);
 
         OverlayCanvas.Children.Clear();
         HudLockIcon.Visibility = Visibility.Collapsed;
@@ -157,18 +221,247 @@ public partial class OverlayWindow : Window
 
     public void HideOverlay()
     {
+        TeardownQuickSnap(invokeCancel: false);
         _autoHideTimer.Stop();
         if (!_isShowing) return;
         _isShowing = false;
         OverlayCanvas.Children.Clear();
         HudPill.Visibility = Visibility.Collapsed;
+        ApplyClickThroughStyle(clickThrough: true);
         Hide();
     }
 
-    private void PositionOnDisplay(DisplayInfo display)
+    private void RenderQuickSnapContents()
+    {
+        var state = _quickSnapState;
+        if (state is null) return;
+
+        var accent = SystemThemeObserver.GetAccentColor();
+        var workArea = state.Display.WorkArea;
+        var scale = GetDipScale(state.Display);
+
+        OverlayCanvas.Children.Clear();
+
+        var tiles = FrameCalculator.ResolveTiles(state.Layout, workArea);
+        foreach (var tile in tiles)
+        {
+            var tileTarget = SnapTarget.FromTile(tile);
+            var isHighlighted = _quickSnapHighlight is not null && _quickSnapHighlight.ContainsTile(tile);
+            var keyLabel = FrameCalculator.QuickSnapKeyLabel(tile.DisplayIndex) ?? tile.DisplayIndex.ToString();
+
+            var left = (tile.Rect.X - workArea.X) * scale;
+            var top = (tile.Rect.Y - workArea.Y) * scale;
+            var width = Math.Max(4, tile.Rect.Width * scale);
+            var height = Math.Max(4, tile.Rect.Height * scale);
+
+            var border = new Border
+            {
+                Width = width,
+                Height = height,
+                CornerRadius = new CornerRadius(10),
+                Background = new SolidColorBrush(isHighlighted
+                    ? Color.FromArgb(105, accent.R, accent.G, accent.B)
+                    : Color.FromArgb(72, 20, 24, 34)),
+                BorderBrush = new SolidColorBrush(isHighlighted
+                    ? Color.FromArgb(245, accent.R, accent.G, accent.B)
+                    : Color.FromArgb(145, 255, 255, 255)),
+                BorderThickness = new Thickness(isHighlighted ? 2.5 : 1.25),
+                Cursor = Cursors.Hand,
+                Child = new TextBlock
+                {
+                    Text = keyLabel,
+                    Foreground = Brushes.White,
+                    FontSize = 22,
+                    FontWeight = FontWeights.Bold,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+
+            border.MouseEnter += (_, _) =>
+            {
+                if (!_isQuickSnapMode || _quickSnapIsShiftSpanning || (Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+                {
+                    return;
+                }
+                _quickSnapHighlight = tileTarget;
+                RenderQuickSnapContents();
+            };
+
+            border.MouseLeftButtonDown += (_, e) =>
+            {
+                e.Handled = true;
+                if (!_isQuickSnapMode || _quickSnapState is null) return;
+                if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0 && _quickSnapHighlight is not null)
+                {
+                    _quickSnapIsShiftSpanning = true;
+                    _quickSnapHighlight = FrameCalculator.UnionTarget(
+                        _quickSnapHighlight,
+                        tileTarget,
+                        _quickSnapState.Layout,
+                        _quickSnapState.Display.WorkArea);
+                    RenderQuickSnapContents();
+                }
+                else
+                {
+                    CommitQuickSnap(tileTarget);
+                }
+            };
+
+            border.MouseRightButtonDown += (_, e) =>
+            {
+                e.Handled = true;
+                TeardownQuickSnap(invokeCancel: true);
+                HideOverlay();
+            };
+
+            Canvas.SetLeft(border, left);
+            Canvas.SetTop(border, top);
+            OverlayCanvas.Children.Add(border);
+        }
+
+        HudLockIcon.Visibility = Visibility.Collapsed;
+        if (!string.IsNullOrWhiteSpace(state.WorkspaceName))
+        {
+            HudWorkspaceText.Text = state.WorkspaceName;
+            HudWorkspaceBadge.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            HudWorkspaceBadge.Visibility = Visibility.Collapsed;
+        }
+
+        var prefix = !string.IsNullOrWhiteSpace(state.WindowAppName) ? $"{state.WindowAppName}  •  " : "";
+        HudTitleText.Text = $"{prefix}{state.Layout.Name}  •  {state.Layout.SummaryLabel}";
+        HudSubtitleText.Text = TesserGridStrings.T("Quick Snap — Press 1–9, 0, A–Z, Arrows (Shift to span), Enter, or Esc");
+        HudSubtitleText.Visibility = Visibility.Visible;
+        HudPill.Visibility = Visibility.Visible;
+    }
+
+    private void OnQuickSnapPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (!_isQuickSnapMode || _quickSnapState is null) return;
+        e.Handled = true;
+
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        var shiftHeld = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+        var otherMods = (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) != 0;
+        var layout = _quickSnapState.Layout;
+        var bounds = _quickSnapState.Display.WorkArea;
+
+        if (key == Key.Escape)
+        {
+            TeardownQuickSnap(invokeCancel: true);
+            HideOverlay();
+            return;
+        }
+
+        if (key == Key.Return || (key == Key.Space && !shiftHeld && !otherMods))
+        {
+            var chosen = _quickSnapHighlight ?? FrameCalculator.TileTarget(1, layout, bounds);
+            if (chosen is not null) CommitQuickSnap(chosen);
+            else
+            {
+                TeardownQuickSnap(invokeCancel: true);
+                HideOverlay();
+            }
+            return;
+        }
+
+        GridDirection? arrowDir = key switch
+        {
+            Key.Left => GridDirection.Left,
+            Key.Right => GridDirection.Right,
+            Key.Up => GridDirection.Up,
+            Key.Down => GridDirection.Down,
+            _ => null,
+        };
+        if (arrowDir.HasValue)
+        {
+            var current = _quickSnapHighlight ?? FrameCalculator.TileTarget(1, layout, bounds) ?? layout.FullGridTarget;
+            if (shiftHeld)
+            {
+                _quickSnapIsShiftSpanning = true;
+                _quickSnapHighlight = FrameCalculator.ExpandedTarget(current, arrowDir.Value, layout, bounds);
+            }
+            else
+            {
+                _quickSnapIsShiftSpanning = false;
+                _quickSnapHighlight = FrameCalculator.MovedTarget(current, arrowDir.Value, layout, bounds);
+            }
+            RenderQuickSnapContents();
+            return;
+        }
+
+        if (!otherMods)
+        {
+            var keyStr = ResolveQuickSnapKeyString(key);
+            var tileIdx = FrameCalculator.OneBasedTileIndexForQuickSnapKey(keyStr);
+            if (tileIdx.HasValue)
+            {
+                var target = FrameCalculator.TileTarget(tileIdx.Value, layout, bounds);
+                if (target is not null)
+                {
+                    if (shiftHeld && _quickSnapHighlight is not null)
+                    {
+                        _quickSnapIsShiftSpanning = true;
+                        _quickSnapHighlight = FrameCalculator.UnionTarget(_quickSnapHighlight, target, layout, bounds);
+                        RenderQuickSnapContents();
+                    }
+                    else
+                    {
+                        CommitQuickSnap(target);
+                    }
+                }
+            }
+        }
+    }
+
+    private static string? ResolveQuickSnapKeyString(Key key) => key switch
+    {
+        >= Key.D0 and <= Key.D9 => ((char)('0' + (key - Key.D0))).ToString(),
+        >= Key.NumPad0 and <= Key.NumPad9 => ((char)('0' + (key - Key.NumPad0))).ToString(),
+        >= Key.A and <= Key.Z => ((char)('A' + (key - Key.A))).ToString(),
+        _ => null,
+    };
+
+    private void OnWindowDeactivated(object? sender, EventArgs e)
+    {
+        if (!_isQuickSnapMode) return;
+        TeardownQuickSnap(invokeCancel: true);
+        HideOverlay();
+    }
+
+    private void CommitQuickSnap(SnapTarget target)
+    {
+        var handler = _quickSnapOnSelect;
+        TeardownQuickSnap(invokeCancel: false);
+        HideOverlay();
+        handler?.Invoke(target);
+    }
+
+    private void TeardownQuickSnap(bool invokeCancel)
+    {
+        if (!_isQuickSnapMode) return;
+        var cancelHandler = _quickSnapOnCancel;
+        _isQuickSnapMode = false;
+        _quickSnapState = null;
+        _quickSnapHighlight = null;
+        _quickSnapIsShiftSpanning = false;
+        _quickSnapOnSelect = null;
+        _quickSnapOnCancel = null;
+        ApplyClickThroughStyle(clickThrough: true);
+        if (invokeCancel)
+        {
+            cancelHandler?.Invoke();
+        }
+    }
+
+    private void PositionOnDisplay(DisplayInfo display, bool activate)
     {
         if (!_isShowing)
         {
+            ShowActivated = activate;
             Show();
             _isShowing = true;
         }
@@ -176,6 +469,9 @@ public partial class OverlayWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != IntPtr.Zero)
         {
+            var flags = activate
+                ? Win32Interop.SWP_SHOWWINDOW
+                : Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_SHOWWINDOW;
             Win32Interop.SetWindowPos(
                 hwnd,
                 Win32Interop.HWND_TOPMOST,
@@ -183,7 +479,7 @@ public partial class OverlayWindow : Window
                 (int)Math.Round(display.WorkArea.Y),
                 Math.Max(1, (int)Math.Round(display.WorkArea.Width)),
                 Math.Max(1, (int)Math.Round(display.WorkArea.Height)),
-                Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_SHOWWINDOW);
+                flags);
         }
     }
 

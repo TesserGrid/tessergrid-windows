@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using System.Windows.Threading;
 using TesserGrid.Core.Geometry;
 using TesserGrid.Core.Runtime;
@@ -23,10 +24,12 @@ internal sealed class DragMonitor : IDisposable
     // Keep delegates rooted so GC never collects them while hooked
     private readonly Win32Interop.WinEventDelegate _moveSizeCallback;
     private readonly Win32Interop.WinEventDelegate _destroyCallback;
+    private readonly Win32Interop.WinEventDelegate _showCallback;
 
     private IntPtr _moveSizeHook;
     private IntPtr _locationHook;
     private IntPtr _destroyHook;
+    private IntPtr _showHook;
 
     private IntPtr _activeHwnd;
     private ManagedWindowInfo? _activeWindow;
@@ -50,6 +53,7 @@ internal sealed class DragMonitor : IDisposable
 
         _moveSizeCallback = OnWinEvent;
         _destroyCallback = OnDestroyEvent;
+        _showCallback = OnWindowShownEvent;
     }
 
     public void Start()
@@ -83,6 +87,55 @@ internal sealed class DragMonitor : IDisposable
             0,
             0,
             flags);
+
+        _showHook = Win32Interop.SetWinEventHook(
+            Win32Interop.EVENT_OBJECT_SHOW,
+            Win32Interop.EVENT_OBJECT_SHOW,
+            IntPtr.Zero,
+            _showCallback,
+            0,
+            0,
+            flags);
+
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (_disposed || _dispatcher.HasShutdownStarted) return;
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (!_disposed)
+            {
+                _controller.RealignAllDisplays();
+            }
+        });
+    }
+
+    private void OnWindowShownEvent(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime)
+    {
+        if (_disposed || hwnd == IntPtr.Zero || idObject != Win32Interop.OBJID_WINDOW || idChild != 0) return;
+        if (_controller.WindowRules.Count == 0 || _controller.IsPaused) return;
+
+        _dispatcher.BeginInvoke(async () =>
+        {
+            await Task.Delay(120);
+            if (_disposed || _controller.IsPaused || !Win32Interop.IsWindow(hwnd)) return;
+            var root = Win32Interop.GetAncestor(hwnd, Win32Interop.GA_ROOT);
+            if (root != IntPtr.Zero) hwnd = root;
+            var info = _windowManager.InspectWindow(hwnd);
+            if (info is not null)
+            {
+                _controller.ApplyMatchingRuleToWindow(info);
+            }
+        });
     }
 
     private void OnWinEvent(
@@ -177,10 +230,11 @@ internal sealed class DragMonitor : IDisposable
 
         var mods = Win32Interop.GetCurrentModifiers();
 
-        // Right-click cancels active drag-to-snap
-        if (_mode == GrabMode.Move && Win32Interop.IsKeyDown(Win32Interop.VK_RBUTTON))
+        // Right-click or Escape cancels active drag-to-snap overlay while keeping drag session alive
+        if (_mode == GrabMode.Move &&
+            (Win32Interop.IsKeyDown(Win32Interop.VK_RBUTTON) || Win32Interop.IsKeyDown(Win32Interop.VK_ESCAPE)))
         {
-            _controller.CancelDrag();
+            _controller.CancelActiveDragOverlay();
             _mode = GrabMode.Cancelled;
             return;
         }
@@ -239,9 +293,10 @@ internal sealed class DragMonitor : IDisposable
         _activeWindow = null;
         _mode = GrabMode.None;
 
-        if (mode == GrabMode.Move)
+        if (mode == GrabMode.Move || mode == GrabMode.Cancelled)
         {
-            _controller.EndMoveDrag(mods);
+            GridPoint? dropPt = Win32Interop.GetCursorPos(out var pt) ? new GridPoint(pt.X, pt.Y) : null;
+            _controller.EndMoveDrag(mods, dropPt);
         }
         else if (mode == GrabMode.Resize)
         {
@@ -285,5 +340,11 @@ internal sealed class DragMonitor : IDisposable
             Win32Interop.UnhookWinEvent(_destroyHook);
             _destroyHook = IntPtr.Zero;
         }
+        if (_showHook != IntPtr.Zero)
+        {
+            Win32Interop.UnhookWinEvent(_showHook);
+            _showHook = IntPtr.Zero;
+        }
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
     }
 }

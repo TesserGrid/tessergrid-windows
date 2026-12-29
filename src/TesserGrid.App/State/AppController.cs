@@ -20,6 +20,7 @@ internal enum SettingsTab
     Shortcuts,
     GridAndSpacing,
     Workspaces,
+    AppRules,
     ExcludedApps,
     About,
 }
@@ -48,7 +49,9 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
     public UpdateChecker UpdateChecker => _updateChecker;
     public IReadOnlySet<ShortcutAction> FailedShortcutActions => _hotkeyManager.FailedActions;
     public IReadOnlySet<string> FailedWorkspaceShortcutIds => _hotkeyManager.FailedWorkspaceIds;
+    public IReadOnlySet<string> FailedWorkspaceMoveShortcutIds => _hotkeyManager.FailedWorkspaceMoveIds;
     public IReadOnlySet<string> FailedSpaceShortcutIds => _hotkeyManager.FailedSpaceIds;
+    public IReadOnlySet<string> FailedSpaceMoveShortcutIds => _hotkeyManager.FailedSpaceMoveIds;
 
     public event Action? StateChanged;
 
@@ -68,7 +71,9 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
         _hotkeyManager = new HotkeyManager();
         _hotkeyManager.ShortcutTriggered += OnShortcutTriggered;
         _hotkeyManager.WorkspaceShortcutTriggered += OnWorkspaceShortcutTriggered;
+        _hotkeyManager.WorkspaceMoveShortcutTriggered += OnWorkspaceMoveShortcutTriggered;
         _hotkeyManager.SpaceShortcutTriggered += OnSpaceShortcutTriggered;
+        _hotkeyManager.SpaceMoveShortcutTriggered += OnSpaceMoveShortcutTriggered;
         RegisterAllHotkeys();
 
         _dragMonitor = new DragMonitor(Core, _windowManager, _dispatcher);
@@ -76,6 +81,11 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
         _dragMonitor.Start();
 
         _trayIcon = new TrayIconController(this);
+
+        if (Core.State.Settings.CheckForUpdatesAutomatically)
+        {
+            _ = _updateChecker.CheckAutomaticallyIfDueAsync(true);
+        }
     }
 
     public WorkspaceState State => Core.State;
@@ -92,6 +102,12 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
 
     public ManagedWindowInfo? GetFocusedWindow() => _windowManager.GetFocusedWindow();
 
+    public IReadOnlyList<ManagedWindowInfo> GetVisibleWindows(string displayId)
+    {
+        var display = GetDisplays().FirstOrDefault(d => string.Equals(d.Id, displayId, StringComparison.Ordinal));
+        return display is not null ? _windowManager.GetVisibleWindowsOnDisplay(display) : [];
+    }
+
     public GridRect? GetWindowFrame(string windowId) => _windowManager.GetWindowFrame(windowId);
 
     public bool SetWindowFrame(string windowId, GridRect frame, GridRect? constrainBounds = null) =>
@@ -99,6 +115,10 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
 
     public bool SwitchToWorkspace(string spaceId) =>
         _virtualDesktopManager.SwitchToWorkspace(spaceId);
+
+    public bool MoveWindowToWorkspace(string windowId, string spaceId, bool follow) =>
+        WindowManager.TryParseWindowId(windowId, out var hwnd) &&
+        _virtualDesktopManager.MoveWindowToWorkspace(hwnd, spaceId, follow);
 
     public void ApplyWorkspaceAppVisibility(
         IReadOnlySet<string> assignedAppIds,
@@ -154,6 +174,23 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
     public void HideOverlay()
     {
         _overlayWindow.HideOverlay();
+    }
+
+    public void ShowQuickSnapOverlay(QuickSnapOverlayState overlay)
+    {
+        _overlayWindow.ShowQuickSnapOverlay(
+            overlay,
+            target =>
+            {
+                Core.CommitQuickSnapTarget(target, showFeedback: true);
+                NotifyStateChanged();
+            },
+            () => Core.DismissQuickSnapOverlay());
+    }
+
+    public void HideQuickSnapOverlay()
+    {
+        _overlayWindow.HideQuickSnapOverlay();
     }
 
     public void FlashSnapFeedback(DisplayInfo display, GridLayout layout, SnapTarget target)
@@ -215,6 +252,7 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
 
     public void OpenSettings(SettingsTab tab = SettingsTab.General)
     {
+        Core.DismissQuickSnapOverlay();
         if (_settingsWindow is not null)
         {
             _settingsWindow.SelectTab(tab);
@@ -262,7 +300,14 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
         RunBatchMutation(() =>
         {
             var defaults = ShortcutCatalog.DefaultWindowsShortcuts();
-            var next = Core.State with { Settings = Core.State.Settings with { Shortcuts = defaults } };
+            var next = Core.State with
+            {
+                Settings = Core.State.Settings with
+                {
+                    Shortcuts = defaults,
+                    ClearedShortcutActions = new HashSet<ShortcutAction>(),
+                },
+            };
             foreach (var (action, binding) in defaults)
             {
                 next = next.RemoveDuplicateShortcuts(binding, excludingAction: action);
@@ -294,13 +339,19 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
         RunBatchMutation(() => Core.SetSpaceShortcut(spaceId, binding), reRegisterHotkeys: true);
     }
 
+    public void SetSpaceMoveShortcut(string spaceId, ShortcutBinding? binding)
+    {
+        RunBatchMutation(() => Core.SetSpaceMoveShortcut(spaceId, binding), reRegisterHotkeys: true);
+    }
+
     public LogicalWorkspace CreateLogicalWorkspace(
         string name,
         string? symbolName = null,
         string? layoutId = null,
         IEnumerable<string>? assignedAppIdentifiers = null,
         bool hideOtherApps = true,
-        ShortcutBinding? shortcut = null)
+        ShortcutBinding? shortcut = null,
+        ShortcutBinding? moveWindowShortcut = null)
     {
         LogicalWorkspace created = null!;
         RunBatchMutation(() =>
@@ -311,8 +362,9 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
                 layoutId,
                 assignedAppIdentifiers,
                 hideOtherApps,
-                shortcut);
-        }, reRegisterHotkeys: shortcut is not null);
+                shortcut,
+                moveWindowShortcut);
+        }, reRegisterHotkeys: shortcut is not null || moveWindowShortcut is not null);
         return created;
     }
 
@@ -320,9 +372,8 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
     {
         var prev = Core.State.LogicalWorkspaces.FirstOrDefault(w => string.Equals(w.Id, workspace.Id, StringComparison.Ordinal));
         var shortcutChanged = prev is null ||
-                              (prev.Shortcut is null) != (workspace.Shortcut is null) ||
-                              (prev.Shortcut is not null && workspace.Shortcut is not null &&
-                               !ShortcutBinding.BindingsEqual(prev.Shortcut, workspace.Shortcut));
+                              !ShortcutBinding.BindingsEqual(prev.Shortcut, workspace.Shortcut) ||
+                              !ShortcutBinding.BindingsEqual(prev.MoveWindowShortcut, workspace.MoveWindowShortcut);
         RunBatchMutation(() => Core.UpdateLogicalWorkspace(workspace), reRegisterHotkeys: shortcutChanged);
     }
 
@@ -330,6 +381,31 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
     {
         RunBatchMutation(() => Core.SetLogicalWorkspaceShortcut(workspaceId, binding), reRegisterHotkeys: true);
     }
+
+    public void SetLogicalWorkspaceMoveShortcut(string workspaceId, ShortcutBinding? binding)
+    {
+        RunBatchMutation(() => Core.SetLogicalWorkspaceMoveShortcut(workspaceId, binding), reRegisterHotkeys: true);
+    }
+
+    public WindowRule CreateWindowRule(
+        string appIdentifier,
+        string? windowTitleContains = null,
+        int tileIndex = 1,
+        string? layoutId = null,
+        string? displayId = null,
+        bool isEnabled = true)
+    {
+        WindowRule created = null!;
+        RunBatchMutation(() =>
+        {
+            created = Core.CreateWindowRule(appIdentifier, windowTitleContains, tileIndex, layoutId, displayId, isEnabled);
+        });
+        return created;
+    }
+
+    public void UpdateWindowRule(WindowRule rule) => RunBatchMutation(() => Core.UpdateWindowRule(rule));
+
+    public void DeleteWindowRule(string ruleId) => RunBatchMutation(() => Core.DeleteWindowRule(ruleId));
 
     public void DeleteLogicalWorkspace(string workspaceId)
     {
@@ -371,17 +447,18 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
     private void RegisterAllHotkeys()
     {
         var wsBindings = new Dictionary<string, ShortcutBinding>(StringComparer.Ordinal);
+        var wsMoveBindings = new Dictionary<string, ShortcutBinding>(StringComparer.Ordinal);
         foreach (var ws in Core.State.LogicalWorkspaces)
         {
-            if (ws.Shortcut is not null)
-            {
-                wsBindings[ws.Id] = ws.Shortcut;
-            }
+            if (ws.Shortcut is not null) wsBindings[ws.Id] = ws.Shortcut;
+            if (ws.MoveWindowShortcut is not null) wsMoveBindings[ws.Id] = ws.MoveWindowShortcut;
         }
         _hotkeyManager.ApplyBindings(
             Core.State.Settings.Shortcuts,
             wsBindings,
-            Core.State.SpaceShortcuts);
+            Core.State.SpaceShortcuts,
+            wsMoveBindings,
+            Core.State.SpaceMoveShortcuts);
     }
 
     public IReadOnlyList<GridLayout> ResetAllLayoutsToDefaults()
@@ -425,13 +502,13 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
     public void ClearUnusedWorkspaceOverrides()
     {
         var known = new HashSet<string>(GetWorkspaces().Select(w => w.Id), StringComparer.Ordinal);
-        var prevSpaceShortcutCount = Core.State.SpaceShortcuts.Count;
+        var prevSpaceShortcutCount = Core.State.SpaceShortcuts.Count + Core.State.SpaceMoveShortcuts.Count;
         var (next, removed) = Core.State.PruneWorkspaceAssignments(known);
         if (removed > 0)
         {
             RunBatchMutation(
                 () => Core.ReplaceState(next, persist: true),
-                reRegisterHotkeys: next.SpaceShortcuts.Count != prevSpaceShortcutCount);
+                reRegisterHotkeys: next.SpaceShortcuts.Count + next.SpaceMoveShortcuts.Count != prevSpaceShortcutCount);
         }
     }
 
@@ -445,13 +522,9 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
     {
         var json = File.ReadAllText(path);
         var imported = PresetSerializer.ImportLayoutsJson(json);
-        var next = Core.State;
-        foreach (var layout in imported)
-        {
-            next = next.UpsertLayout(layout);
-        }
-        Core.ReplaceState(next, persist: true);
-        return imported.Count;
+        var (merged, processed) = Core.State.MergeImportedLayouts(imported);
+        Core.ReplaceState(merged, persist: true);
+        return processed;
     }
 
     public async Task CheckForUpdatesInteractiveAsync(bool showDialogWhenUpToDate)
@@ -608,13 +681,27 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
 
     private void OnWorkspaceShortcutTriggered(string workspaceId)
     {
+        if (Core.IsPaused) return;
         Core.ActivateLogicalWorkspace(workspaceId, showFeedback: true);
+        NotifyStateChanged();
+    }
+
+    private void OnWorkspaceMoveShortcutTriggered(string workspaceId)
+    {
+        Core.SendFrontWindowAppToLogicalWorkspace(workspaceId, showFeedback: true);
         NotifyStateChanged();
     }
 
     private void OnSpaceShortcutTriggered(string spaceId)
     {
+        if (Core.IsPaused) return;
         Core.SwitchToDesktopWorkspace(spaceId, showFeedback: true);
+        NotifyStateChanged();
+    }
+
+    private void OnSpaceMoveShortcutTriggered(string spaceId)
+    {
+        Core.MoveFrontWindowToDesktop(spaceId, showFeedback: true);
         NotifyStateChanged();
     }
 

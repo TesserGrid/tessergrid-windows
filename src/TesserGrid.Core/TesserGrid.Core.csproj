@@ -6,7 +6,7 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>TesserGrid.Core</RootNamespace>
     <AssemblyName>TesserGrid.Core</AssemblyName>
-    <Version>0.1.0</Version>
+    <Version>0.2.2</Version>
     <Authors>TesserGrid Contributors</Authors>
     <Description>Platform-independent grid layout models, split-tree mosaic math, hit-testing, linked-resize calculations, and cross-platform JSON persistence for TesserGrid.</Description>
     <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>

@@ -13,7 +13,7 @@
     <ApplicationIcon>..\..\assets\icons\tessergrid.ico</ApplicationIcon>
     <AssemblyName>TesserGrid</AssemblyName>
     <RootNamespace>TesserGrid.App</RootNamespace>
-    <Version>0.2.0</Version>
+    <Version>0.2.2</Version>
     <Product>TesserGrid</Product>
     <Company>TesserGrid</Company>
     <Description>Customizable regular and dynamic mosaic window tiling for Windows 10 and 11.</Description>

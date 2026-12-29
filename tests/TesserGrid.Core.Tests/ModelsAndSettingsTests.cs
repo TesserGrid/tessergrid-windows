@@ -107,11 +107,11 @@ public sealed class ModelsAndSettingsTests
     }
 
     [Fact]
-    public void ShortcutCatalog_CoversAll19ActionsWithoutDefaultConflicts()
+    public void ShortcutCatalog_CoversAll38ActionsWithoutDefaultConflicts()
     {
-        Assert.Equal(19, ShortcutCatalog.AllActions.Count);
+        Assert.Equal(38, ShortcutCatalog.AllActions.Count);
         var defaults = ShortcutCatalog.DefaultWindowsShortcuts();
-        Assert.Equal(19, defaults.Count);
+        Assert.Equal(22, defaults.Count);
         Assert.Empty(ShortcutCatalog.FindConflicts(defaults));
 
         foreach (var action in ShortcutCatalog.AllActions)
@@ -120,8 +120,11 @@ public sealed class ModelsAndSettingsTests
             var jsonKey = ShortcutCatalog.Metadata[action].JsonKey;
             Assert.True(ShortcutCatalog.TryParseJsonKey(jsonKey.ToUpperInvariant(), out var parsed));
             Assert.Equal(action, parsed);
-            Assert.True(defaults[action].ToWin32VirtualKey() > 0);
-            Assert.True(defaults[action].Modifiers.HasAny);
+            if (defaults.TryGetValue(action, out var binding))
+            {
+                Assert.True(binding.ToWin32VirtualKey() > 0);
+                Assert.True(binding.Modifiers.HasAny);
+            }
         }
 
         Assert.False(ShortcutCatalog.TryParseJsonKey("nonExistentAction", out _));

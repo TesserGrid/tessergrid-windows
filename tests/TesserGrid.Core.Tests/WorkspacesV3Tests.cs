@@ -186,7 +186,7 @@ public sealed class WorkspacesV3Tests
         """;
 
         var parsed = PresetSerializer.ParseWorkspaceStateJson(macOsV3);
-        Assert.Equal(3, parsed.SchemaVersion);
+        Assert.Equal(WorkspaceState.CurrentSchemaVersion, parsed.SchemaVersion);
         Assert.True(parsed.Settings.ShowWorkspaceNameInMenuBar);
         Assert.Equal("Engineering", parsed.CustomNameForSpace("SPACE-A"));
         Assert.Null(parsed.CustomNameForSpace("SPACE-B"));

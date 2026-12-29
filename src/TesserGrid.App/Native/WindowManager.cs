@@ -159,6 +159,41 @@ internal sealed class WindowManager
         return true;
     }
 
+    public IReadOnlyList<ManagedWindowInfo> GetVisibleWindowsOnDisplay(DisplayInfo display)
+    {
+        var results = new List<ManagedWindowInfo>();
+        var pidCache = new Dictionary<uint, string>();
+
+        Win32Interop.EnumWindows((hwnd, _) =>
+        {
+            if (!IsManageableWindow(hwnd)) return true;
+            var frame = GetVisualWindowFrame(hwnd);
+            if (!frame.HasValue || frame.Value.Width < 80 || frame.Value.Height < 80) return true;
+
+            var center = new GridPoint(frame.Value.MidX, frame.Value.MidY);
+            var inter = display.Frame.Intersect(frame.Value);
+            var overlapsMajority = inter.HasValue && inter.Value.Area >= frame.Value.Area * 0.45;
+            if (!display.Frame.Contains(center) && !overlapsMajority) return true;
+
+            var style = Win32Interop.GetWindowLongPtr(hwnd, Win32Interop.GWL_STYLE);
+            var isResizable = (style & Win32Interop.WS_THICKFRAME) != 0;
+            if (!isResizable) return true;
+
+            var appId = GetProcessAppId(hwnd, pidCache);
+            var title = Win32Interop.GetWindowTitle(hwnd);
+            results.Add(new ManagedWindowInfo(
+                Id: FormatWindowId(hwnd),
+                AppId: appId,
+                Title: title,
+                Frame: frame.Value,
+                IsMovable: true,
+                IsResizable: true));
+            return true;
+        }, IntPtr.Zero);
+
+        return results;
+    }
+
     public IReadOnlyList<RunningAppInfo> GetRunningExternalApps()
     {
         var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

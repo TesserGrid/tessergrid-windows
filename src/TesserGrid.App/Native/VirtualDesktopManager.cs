@@ -112,6 +112,28 @@ internal sealed class VirtualDesktopManager
         return true;
     }
 
+    public bool MoveWindowToWorkspace(IntPtr hwnd, string spaceId, bool follow)
+    {
+        if (_comManager is null || hwnd == IntPtr.Zero || !Win32Interop.IsWindow(hwnd)) return false;
+        if (!Guid.TryParse(spaceId, out var targetGuid) || targetGuid == Guid.Empty) return false;
+
+        try
+        {
+            var hr = _comManager.MoveWindowToDesktop(hwnd, ref targetGuid);
+            if (hr != 0) return false;
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (follow)
+        {
+            SwitchToWorkspace(spaceId);
+        }
+        return true;
+    }
+
     private static async Task ExecuteDesktopSwitchStepsAsync(bool moveRight, int steps, CancellationToken ct)
     {
         try

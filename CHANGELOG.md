@@ -2,6 +2,25 @@
 
 All notable changes to **TesserGrid for Windows** will be documented in this file.
 
+## [0.2.2] - 2026-12-29
+
+### Added
+- **Move Windows to Specific Workspaces & Virtual Desktops (macOS v0.2.2 Parity)**:
+  - Assign per-Virtual-Desktop **Move Window** shortcuts and per-App Workspace **Send Front App** shortcuts in **Settings → Workspaces**, use relative **Move Window to Previous / Next Desktop** shortcuts, or pick any destination from the new **Move to Desktop / Workspace** System Tray submenu.
+  - Added `IVirtualDesktopManager.MoveWindowToDesktop` integration with configurable *Follow window to destination Virtual Desktop* and *Re-snap window to target desktop's grid* toggles.
+- **Per-App Auto-Snap Rules (`WindowRule`)**: Automatically snap newly opened windows matching an app executable (with optional case-insensitive window title substring, tile index `1–36`, layout override, and monitor override) via the new **App Rules** tab in Settings and `EVENT_OBJECT_SHOW` monitoring—respecting Excluded Apps and Pause mode.
+- **Auto-Tile All Open Windows**: Arrange all visible, resizable standard windows on the active monitor into the current regular or dynamic mosaic grid (focused window in Tile 1) via the System Tray menu or customizable global shortcut.
+- **Swap Windows**: Swap the focused window's grid position with the adjacent window (`Left`, `Right`, `Up`, `Down`) via shortcuts or the **Swap Window** System Tray submenu with full undo support for both windows.
+- **Quick Snap Overlay, Halves/Quarters, Center, Pause & More**:
+  - Interactive **Quick Snap Overlay** (`Ctrl+Alt+Space` — press `1`–`9`/`0`/`A`–`Z`, Numpad, Arrows, `Shift+Arrow`/`Shift+Key` to span, `Enter`/`Space` to commit, `Esc` to cancel, or click/`Shift+click` tiles).
+  - **Halves & Quarters** quick-snap actions (tray submenu + shortcuts), **Center Window** (`Ctrl+Alt+C`), **Cycle Previous Layout** (`Ctrl+Alt+[`), and **Pause / Resume TesserGrid** master toggle (with paused System Tray indicator).
+  - **Drag-to-Edge Snapping** (`EnableEdgeSnapping`), **Restore Original Window Size on Drag (Unsnap)** (`RestoreSizeOnUnsnap`, skipping on `Esc`/right-click cancel), **Overlay Activation Delay** (`0–500 ms` when Activation Key is `None`), **Overlay Opacity** (`40–100%`), **Show Visual Feedback**, **Auto-Realign on Display Changes** (`SystemEvents.DisplaySettingsChanged`), opt-in daily **Automatic Update Checks** (`CheckForUpdatesAutomatically`), and expanded F1–F20/Numpad/Navigation Win32 hotkey support.
+- **Built-in Localization (`en` + `pt-BR`)**: Added `TesserGridStrings` (`TesserGrid.Core.Localization`) with Brazilian Portuguese (`pt-BR`) translations honoring `CultureInfo.CurrentUICulture`.
+- **Schema v4 Persistence & Test Coverage**: Added `WindowRules`, `SpaceMoveShortcuts`, `LogicalWorkspace.MoveWindowShortcut`, `ClearedShortcutActions`, automatic new-default shortcut seeding on `< v4` migration, built-in preset deduplication in `MergeImportedLayouts`, and `V022FeaturesTests`.
+
+### Improved & Hardened
+- **Updater URL Hardening**: Rejected dot-segment (`..` / `.`) path traversal in download and release-page URLs (`IsAllowedDownloadUrl`, `IsAllowedReleasePageUrl`) and avoided suppressing automatic retry after offline startup failures.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added

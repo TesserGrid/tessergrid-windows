@@ -23,7 +23,7 @@ public sealed class PresetStoreException : Exception
 
 public sealed record WorkspaceState
 {
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 4;
     public const int CurrentExportFormatVersion = 1;
     public const int MaxStateFileBytes = 2 * 1024 * 1024;
 
@@ -35,10 +35,14 @@ public sealed record WorkspaceState
     public IReadOnlyDictionary<string, string> SpaceNames { get; init; } = new Dictionary<string, string>();
     /// <summary>Custom global keyboard shortcuts for switching to specific Virtual Desktops keyed by <c>spaceId</c>.</summary>
     public IReadOnlyDictionary<string, ShortcutBinding> SpaceShortcuts { get; init; } = new Dictionary<string, ShortcutBinding>();
+    /// <summary>Custom global keyboard shortcuts for moving the focused window to specific Virtual Desktops keyed by <c>spaceId</c>.</summary>
+    public IReadOnlyDictionary<string, ShortcutBinding> SpaceMoveShortcuts { get; init; } = new Dictionary<string, ShortcutBinding>();
     /// <summary>User-defined named App Workspaces with optional grid layouts, assigned apps, and global hotkeys.</summary>
     public IReadOnlyList<LogicalWorkspace> LogicalWorkspaces { get; init; } = [];
     /// <summary>Currently active App Workspace ID, or <c>null</c> when operating purely per Virtual Desktop.</summary>
     public string? ActiveLogicalWorkspaceId { get; init; }
+    /// <summary>Per-application auto-snap rules applied when apps launch or open new windows.</summary>
+    public IReadOnlyList<WindowRule> WindowRules { get; init; } = [];
     public string DefaultLayoutId { get; init; } = "";
     public AppSettings Settings { get; init; } = AppSettings.CreateDefault();
 
@@ -61,7 +65,9 @@ public sealed record WorkspaceState
         IReadOnlyDictionary<string, string>? spaceNames = null,
         IReadOnlyDictionary<string, ShortcutBinding>? spaceShortcuts = null,
         IReadOnlyList<LogicalWorkspace>? logicalWorkspaces = null,
-        string? activeLogicalWorkspaceId = null)
+        string? activeLogicalWorkspaceId = null,
+        IReadOnlyDictionary<string, ShortcutBinding>? spaceMoveShortcuts = null,
+        IReadOnlyList<WindowRule>? windowRules = null)
     {
         var nonEmpty = layouts is { Count: > 0 } ? layouts.ToList() : GridLayout.StarterPresets();
         var validIds = new HashSet<string>(nonEmpty.Select(l => l.Id), StringComparer.Ordinal);
@@ -115,6 +121,21 @@ public sealed record WorkspaceState
             }
         }
 
+        var cleanSpaceMoveShortcuts = new Dictionary<string, ShortcutBinding>(StringComparer.Ordinal);
+        if (spaceMoveShortcuts is not null)
+        {
+            foreach (var (k, v) in spaceMoveShortcuts)
+            {
+                if (!string.IsNullOrEmpty(k) &&
+                    v is not null &&
+                    !string.IsNullOrWhiteSpace(v.Key) &&
+                    v.Modifiers.HasAny)
+                {
+                    cleanSpaceMoveShortcuts[k] = v;
+                }
+            }
+        }
+
         var cleanLogicalWorkspaces = new List<LogicalWorkspace>();
         if (logicalWorkspaces is not null)
         {
@@ -127,8 +148,29 @@ public sealed record WorkspaceState
                     layoutId: ws.LayoutId is not null && validIds.Contains(ws.LayoutId) ? ws.LayoutId : null,
                     assignedAppIdentifiers: ws.AssignedAppIdentifiers,
                     hideOtherApps: ws.HideOtherApps,
-                    shortcut: ws.Shortcut);
+                    shortcut: ws.Shortcut,
+                    moveWindowShortcut: ws.MoveWindowShortcut);
                 cleanLogicalWorkspaces.Add(normalized);
+            }
+        }
+
+        var cleanWindowRules = new List<WindowRule>();
+        if (windowRules is not null)
+        {
+            foreach (var rule in windowRules)
+            {
+                var normalized = WindowRule.Create(
+                    appIdentifier: rule.AppIdentifier,
+                    id: rule.Id,
+                    windowTitleContains: rule.WindowTitleContains,
+                    tileIndex: rule.TileIndex,
+                    layoutId: rule.LayoutId is not null && validIds.Contains(rule.LayoutId) ? rule.LayoutId : null,
+                    displayId: rule.DisplayId,
+                    isEnabled: rule.IsEnabled);
+                if (!string.IsNullOrEmpty(normalized.AppIdentifier))
+                {
+                    cleanWindowRules.Add(normalized);
+                }
             }
         }
 
@@ -145,8 +187,10 @@ public sealed record WorkspaceState
             WorkspaceAssignments = cleanWorkspaces,
             SpaceNames = cleanSpaceNames,
             SpaceShortcuts = cleanSpaceShortcuts,
+            SpaceMoveShortcuts = cleanSpaceMoveShortcuts,
             LogicalWorkspaces = cleanLogicalWorkspaces,
             ActiveLogicalWorkspaceId = resolvedActiveLogicalId,
+            WindowRules = cleanWindowRules,
             DefaultLayoutId = resolvedDefault,
             Settings = settings ?? AppSettings.CreateDefault(),
         };
@@ -206,6 +250,148 @@ public sealed record WorkspaceState
         return this with { SpaceShortcuts = next };
     }
 
+    public ShortcutBinding? MoveShortcutForSpace(string spaceId) =>
+        !string.IsNullOrEmpty(spaceId) && SpaceMoveShortcuts.TryGetValue(spaceId, out var binding)
+            ? binding
+            : null;
+
+    public WorkspaceState SetSpaceMoveShortcut(string spaceId, ShortcutBinding? binding)
+    {
+        if (string.IsNullOrEmpty(spaceId)) return this;
+        var next = new Dictionary<string, ShortcutBinding>(SpaceMoveShortcuts, StringComparer.Ordinal);
+        if (binding is not null && !string.IsNullOrWhiteSpace(binding.Key) && binding.Modifiers.HasAny)
+        {
+            next[spaceId] = binding;
+        }
+        else
+        {
+            if (!next.Remove(spaceId)) return this;
+        }
+        return this with { SpaceMoveShortcuts = next };
+    }
+
+    public WorkspaceState UpsertWindowRule(WindowRule rule)
+    {
+        var validLayoutId = !string.IsNullOrWhiteSpace(rule.LayoutId) &&
+                            Layouts.Any(l => string.Equals(l.Id, rule.LayoutId, StringComparison.Ordinal))
+            ? rule.LayoutId
+            : null;
+        var sanitized = WindowRule.Create(
+            appIdentifier: rule.AppIdentifier,
+            id: rule.Id,
+            windowTitleContains: rule.WindowTitleContains,
+            tileIndex: rule.TileIndex,
+            layoutId: validLayoutId,
+            displayId: rule.DisplayId,
+            isEnabled: rule.IsEnabled);
+        if (string.IsNullOrEmpty(sanitized.AppIdentifier)) return this;
+
+        var list = WindowRules.ToList();
+        var idx = list.FindIndex(r => string.Equals(r.Id, sanitized.Id, StringComparison.Ordinal));
+        if (idx >= 0) list[idx] = sanitized;
+        else list.Add(sanitized);
+        return this with { WindowRules = list };
+    }
+
+    public WorkspaceState? DeleteWindowRule(string id)
+    {
+        if (!WindowRules.Any(r => string.Equals(r.Id, id, StringComparison.Ordinal))) return null;
+        return this with
+        {
+            WindowRules = WindowRules.Where(r => !string.Equals(r.Id, id, StringComparison.Ordinal)).ToList(),
+        };
+    }
+
+    public WindowRule? MatchingWindowRule(string? appIdentifier, string? windowTitle)
+    {
+        var matches = WindowRules.Where(r => r.Matches(appIdentifier, windowTitle)).ToList();
+        return matches.FirstOrDefault(r => r.WindowTitleContains is not null) ?? matches.FirstOrDefault();
+    }
+
+    public WorkspaceState SeedMissingDefaultShortcuts()
+    {
+        var claimed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var b in Settings.Shortcuts.Values) claimed.Add(b.CanonicalKey());
+        foreach (var ws in LogicalWorkspaces)
+        {
+            if (ws.Shortcut is not null) claimed.Add(ws.Shortcut.CanonicalKey());
+            if (ws.MoveWindowShortcut is not null) claimed.Add(ws.MoveWindowShortcut.CanonicalKey());
+        }
+        foreach (var b in SpaceShortcuts.Values) claimed.Add(b.CanonicalKey());
+        foreach (var b in SpaceMoveShortcuts.Values) claimed.Add(b.CanonicalKey());
+
+        var defaults = ShortcutCatalog.DefaultWindowsShortcuts();
+        var nextShortcuts = new Dictionary<ShortcutAction, ShortcutBinding>(Settings.Shortcuts);
+        var changed = false;
+
+        foreach (var action in ShortcutCatalog.AllActions)
+        {
+            if (nextShortcuts.ContainsKey(action) || Settings.ClearedShortcutActions.Contains(action)) continue;
+            if (!defaults.TryGetValue(action, out var defBinding)) continue;
+            var sig = defBinding.CanonicalKey();
+            if (!claimed.Add(sig)) continue;
+            nextShortcuts[action] = defBinding;
+            changed = true;
+        }
+
+        return changed
+            ? this with { Settings = Settings with { Shortcuts = nextShortcuts } }
+            : this;
+    }
+
+    public (WorkspaceState State, int ProcessedCount) MergeImportedLayouts(IReadOnlyList<GridLayout> imported)
+    {
+        var list = Layouts.ToList();
+        var processed = 0;
+        foreach (var layout in imported)
+        {
+            var exactIdx = list.FindIndex(l => string.Equals(l.Id, layout.Id, StringComparison.Ordinal));
+            if (exactIdx >= 0)
+            {
+                list[exactIdx] = layout;
+                processed++;
+            }
+            else if (layout.IsDefault)
+            {
+                var defIdx = list.FindIndex(l => l.IsDefault && string.Equals(l.Name, layout.Name, StringComparison.Ordinal));
+                if (defIdx >= 0)
+                {
+                    var existing = list[defIdx];
+                    list[defIdx] = new GridLayout(
+                        existing.Id,
+                        existing.Name,
+                        layout.ColumnDividers,
+                        layout.RowDividers,
+                        layout.OuterMargin,
+                        layout.CellGap,
+                        layout.MinTrackFraction,
+                        layout.MosaicRoot,
+                        isDefault: true);
+                }
+                else
+                {
+                    list.Add(layout);
+                }
+                processed++;
+            }
+            else
+            {
+                list.Add(layout);
+                processed++;
+            }
+        }
+        return (processed > 0 ? this with { Layouts = list } : this, processed);
+    }
+
+    public string UniqueLayoutName(string baseName)
+    {
+        var existing = new HashSet<string>(Layouts.Select(l => l.Name), StringComparer.Ordinal);
+        if (!existing.Contains(baseName)) return baseName;
+        var suffix = 2;
+        while (existing.Contains($"{baseName} {suffix}")) suffix++;
+        return $"{baseName} {suffix}";
+    }
+
     public WorkspaceState UpsertLogicalWorkspace(LogicalWorkspace workspace)
     {
         var validLayoutId = !string.IsNullOrWhiteSpace(workspace.LayoutId) &&
@@ -219,7 +405,8 @@ public sealed record WorkspaceState
             layoutId: validLayoutId,
             assignedAppIdentifiers: workspace.AssignedAppIdentifiers,
             hideOtherApps: workspace.HideOtherApps,
-            shortcut: workspace.Shortcut);
+            shortcut: workspace.Shortcut,
+            moveWindowShortcut: workspace.MoveWindowShortcut);
 
         var list = LogicalWorkspaces.ToList();
         var idx = list.FindIndex(w => string.Equals(w.Id, sanitized.Id, StringComparison.Ordinal));
@@ -258,7 +445,9 @@ public sealed record WorkspaceState
         ShortcutBinding binding,
         ShortcutAction? excludingAction = null,
         string? excludingWorkspaceId = null,
-        string? excludingSpaceId = null)
+        string? excludingSpaceId = null,
+        string? excludingWorkspaceMoveId = null,
+        string? excludingSpaceMoveId = null)
     {
         var shortcutsChanged = false;
         var nextShortcuts = new Dictionary<ShortcutAction, ShortcutBinding>(Settings.Shortcuts);
@@ -277,17 +466,25 @@ public sealed record WorkspaceState
         var nextWorkspaces = new List<LogicalWorkspace>(LogicalWorkspaces.Count);
         foreach (var ws in LogicalWorkspaces)
         {
+            var nextSwitch = ws.Shortcut;
+            var nextMove = ws.MoveWindowShortcut;
             if (!string.Equals(ws.Id, excludingWorkspaceId, StringComparison.Ordinal) &&
-                ws.Shortcut is not null &&
-                ShortcutBinding.BindingsEqual(ws.Shortcut, binding))
+                nextSwitch is not null &&
+                ShortcutBinding.BindingsEqual(nextSwitch, binding))
             {
-                nextWorkspaces.Add(ws with { Shortcut = null });
+                nextSwitch = null;
                 workspacesChanged = true;
             }
-            else
+            if (!string.Equals(ws.Id, excludingWorkspaceMoveId, StringComparison.Ordinal) &&
+                nextMove is not null &&
+                ShortcutBinding.BindingsEqual(nextMove, binding))
             {
-                nextWorkspaces.Add(ws);
+                nextMove = null;
+                workspacesChanged = true;
             }
+            nextWorkspaces.Add(nextSwitch != ws.Shortcut || nextMove != ws.MoveWindowShortcut
+                ? ws with { Shortcut = nextSwitch, MoveWindowShortcut = nextMove }
+                : ws);
         }
 
         var spacesChanged = false;
@@ -302,12 +499,25 @@ public sealed record WorkspaceState
             }
         }
 
-        if (!shortcutsChanged && !workspacesChanged && !spacesChanged) return this;
+        var spaceMovesChanged = false;
+        var nextSpaceMoveShortcuts = new Dictionary<string, ShortcutBinding>(SpaceMoveShortcuts, StringComparer.Ordinal);
+        foreach (var (spaceId, existing) in SpaceMoveShortcuts)
+        {
+            if (string.Equals(spaceId, excludingSpaceMoveId, StringComparison.Ordinal)) continue;
+            if (ShortcutBinding.BindingsEqual(existing, binding))
+            {
+                nextSpaceMoveShortcuts.Remove(spaceId);
+                spaceMovesChanged = true;
+            }
+        }
+
+        if (!shortcutsChanged && !workspacesChanged && !spacesChanged && !spaceMovesChanged) return this;
         return this with
         {
             Settings = shortcutsChanged ? Settings with { Shortcuts = nextShortcuts } : Settings,
             LogicalWorkspaces = workspacesChanged ? nextWorkspaces : LogicalWorkspaces,
             SpaceShortcuts = spacesChanged ? nextSpaceShortcuts : SpaceShortcuts,
+            SpaceMoveShortcuts = spaceMovesChanged ? nextSpaceMoveShortcuts : SpaceMoveShortcuts,
         };
     }
 
@@ -393,6 +603,13 @@ public sealed record WorkspaceState
                 count++;
             }
         }
+        foreach (var spaceId in SpaceMoveShortcuts.Keys)
+        {
+            if (!knownSpaceIds.Contains(spaceId))
+            {
+                count++;
+            }
+        }
         return count;
     }
 
@@ -430,13 +647,22 @@ public sealed record WorkspaceState
             else prunedShortcuts++;
         }
 
-        var totalRemoved = removedAssignments + prunedNames + prunedShortcuts;
+        var nextSpaceMoveShortcuts = new Dictionary<string, ShortcutBinding>(StringComparer.Ordinal);
+        var prunedMoveShortcuts = 0;
+        foreach (var (spaceId, binding) in SpaceMoveShortcuts)
+        {
+            if (keepingSpaceIds.Contains(spaceId)) nextSpaceMoveShortcuts[spaceId] = binding;
+            else prunedMoveShortcuts++;
+        }
+
+        var totalRemoved = removedAssignments + prunedNames + prunedShortcuts + prunedMoveShortcuts;
         return totalRemoved > 0
             ? (this with
             {
                 WorkspaceAssignments = next,
                 SpaceNames = nextSpaceNames,
                 SpaceShortcuts = nextSpaceShortcuts,
+                SpaceMoveShortcuts = nextSpaceMoveShortcuts,
             }, totalRemoved)
             : (this, 0);
     }
@@ -478,6 +704,9 @@ public sealed record WorkspaceState
         var nextLogical = LogicalWorkspaces
             .Select(w => string.Equals(w.LayoutId, id, StringComparison.Ordinal) ? w with { LayoutId = null } : w)
             .ToList();
+        var nextRules = WindowRules
+            .Select(r => string.Equals(r.LayoutId, id, StringComparison.Ordinal) ? r with { LayoutId = null } : r)
+            .ToList();
 
         return this with
         {
@@ -486,6 +715,7 @@ public sealed record WorkspaceState
             DisplayAssignments = nextDisplays,
             WorkspaceAssignments = nextWorkspaces,
             LogicalWorkspaces = nextLogical,
+            WindowRules = nextRules,
         };
     }
 
@@ -496,6 +726,9 @@ public sealed record WorkspaceState
         var nextLogical = LogicalWorkspaces
             .Select(w => w.LayoutId is not null && !validIds.Contains(w.LayoutId) ? w with { LayoutId = null } : w)
             .ToList();
+        var nextRules = WindowRules
+            .Select(r => r.LayoutId is not null && !validIds.Contains(r.LayoutId) ? r with { LayoutId = null } : r)
+            .ToList();
         return this with
         {
             Layouts = presets,
@@ -503,6 +736,7 @@ public sealed record WorkspaceState
             DisplayAssignments = new Dictionary<string, string>(StringComparer.Ordinal),
             WorkspaceAssignments = new Dictionary<string, string>(StringComparer.Ordinal),
             LogicalWorkspaces = nextLogical,
+            WindowRules = nextRules,
         };
     }
 
@@ -561,6 +795,14 @@ public static class PresetSerializer
             }
             writer.WriteEndObject();
 
+            writer.WriteStartObject("spaceMoveShortcuts");
+            foreach (var (k, binding) in state.SpaceMoveShortcuts)
+            {
+                writer.WritePropertyName(k);
+                WriteShortcutBinding(writer, binding);
+            }
+            writer.WriteEndObject();
+
             writer.WriteStartArray("logicalWorkspaces");
             foreach (var ws in state.LogicalWorkspaces)
             {
@@ -585,6 +827,15 @@ public static class PresetSerializer
                 {
                     writer.WriteNull("shortcut");
                 }
+                if (ws.MoveWindowShortcut is not null)
+                {
+                    writer.WritePropertyName("moveWindowShortcut");
+                    WriteShortcutBinding(writer, ws.MoveWindowShortcut);
+                }
+                else
+                {
+                    writer.WriteNull("moveWindowShortcut");
+                }
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();
@@ -593,6 +844,24 @@ public static class PresetSerializer
                 writer.WriteString("activeLogicalWorkspaceID", state.ActiveLogicalWorkspaceId);
             else
                 writer.WriteNull("activeLogicalWorkspaceID");
+
+            writer.WriteStartArray("windowRules");
+            foreach (var rule in state.WindowRules)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("id", rule.Id);
+                writer.WriteString("appIdentifier", rule.AppIdentifier);
+                if (rule.WindowTitleContains is not null) writer.WriteString("windowTitleContains", rule.WindowTitleContains);
+                else writer.WriteNull("windowTitleContains");
+                writer.WriteNumber("tileIndex", rule.TileIndex);
+                if (rule.LayoutId is not null) writer.WriteString("layoutID", rule.LayoutId);
+                else writer.WriteNull("layoutID");
+                if (rule.DisplayId is not null) writer.WriteString("displayID", rule.DisplayId);
+                else writer.WriteNull("displayID");
+                writer.WriteBoolean("isEnabled", rule.IsEnabled);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
 
             writer.WriteString("defaultLayoutID", state.DefaultLayoutId);
             writer.WritePropertyName("settings");
@@ -643,17 +912,23 @@ public static class PresetSerializer
             var spaceShortcuts = root.TryGetProperty("spaceShortcuts", out var ss)
                 ? DecodeShortcutMap(ss)
                 : new Dictionary<string, ShortcutBinding>();
+            var spaceMoveShortcuts = root.TryGetProperty("spaceMoveShortcuts", out var sms)
+                ? DecodeShortcutMap(sms)
+                : new Dictionary<string, ShortcutBinding>();
             var logicalWorkspaces = root.TryGetProperty("logicalWorkspaces", out var lw)
                 ? DecodeLogicalWorkspaceArray(lw)
                 : [];
             var activeLogicalWorkspaceId = root.TryGetProperty("activeLogicalWorkspaceID", out var alw) && alw.ValueKind == JsonValueKind.String
                 ? alw.GetString()
                 : null;
+            var windowRules = root.TryGetProperty("windowRules", out var wr)
+                ? DecodeWindowRuleArray(wr)
+                : [];
             var settings = root.TryGetProperty("settings", out var sEl)
                 ? DecodeSettings(sEl)
                 : AppSettings.CreateDefault();
 
-            return WorkspaceState.Create(
+            var created = WorkspaceState.Create(
                 layouts,
                 displayAssignments,
                 workspaceAssignments,
@@ -663,7 +938,14 @@ public static class PresetSerializer
                 spaceNames,
                 spaceShortcuts,
                 logicalWorkspaces,
-                activeLogicalWorkspaceId);
+                activeLogicalWorkspaceId,
+                spaceMoveShortcuts,
+                windowRules);
+            if (schemaVersion < WorkspaceState.CurrentSchemaVersion)
+            {
+                created = created.SeedMissingDefaultShortcuts();
+            }
+            return created;
         }
     }
 
@@ -757,6 +1039,7 @@ public static class PresetSerializer
     private static void WriteSettings(Utf8JsonWriter writer, AppSettings s)
     {
         writer.WriteStartObject();
+        writer.WriteBoolean("isPaused", s.IsPaused);
         writer.WriteBoolean("enableDragToSnap", s.EnableDragToSnap);
         writer.WriteString("dragTrigger", s.DragTrigger.ToJsonString());
         writer.WriteString("sweepModifier", s.SweepModifier.ToJsonString());
@@ -764,6 +1047,15 @@ public static class PresetSerializer
         writer.WriteBoolean("enableDividerAutoSpan", s.EnableDividerAutoSpan);
         writer.WriteBoolean("enableLinkedWindowResizing", s.EnableLinkedWindowResizing);
         writer.WriteBoolean("lockGridLayout", s.LockGridLayout);
+        writer.WriteBoolean("restoreSizeOnUnsnap", s.RestoreSizeOnUnsnap);
+        writer.WriteBoolean("enableEdgeSnapping", s.EnableEdgeSnapping);
+        writer.WriteNumber("dragActivationDelayMs", AppSettings.SanitizeDragActivationDelayMs(s.DragActivationDelayMs));
+        writer.WriteBoolean("showVisualFeedback", s.ShowVisualFeedback);
+        writer.WriteNumber("overlayOpacity", AppSettings.SanitizeOverlayOpacity(s.OverlayOpacity));
+        writer.WriteBoolean("autoRealignOnDisplayChange", s.AutoRealignOnDisplayChange);
+        writer.WriteBoolean("checkForUpdatesAutomatically", s.CheckForUpdatesAutomatically);
+        writer.WriteBoolean("followWindowToDesktop", s.FollowWindowToDesktop);
+        writer.WriteBoolean("realignWindowOnDesktopMove", s.RealignWindowOnDesktopMove);
         writer.WriteBoolean("showWorkspaceNameInMenuBar", s.ShowWorkspaceNameInMenuBar);
         writer.WriteBoolean("launchAtLogin", s.LaunchAtLogin);
 
@@ -778,6 +1070,13 @@ public static class PresetSerializer
             WriteShortcutBinding(writer, binding);
         }
         writer.WriteEndObject();
+
+        writer.WriteStartArray("clearedShortcutActions");
+        foreach (var action in s.ClearedShortcutActions)
+        {
+            writer.WriteStringValue(ShortcutCatalog.Metadata[action].JsonKey);
+        }
+        writer.WriteEndArray();
 
         writer.WriteEndObject();
     }
@@ -951,6 +1250,9 @@ public static class PresetSerializer
             var shortcut = item.TryGetProperty("shortcut", out var scEl) && scEl.ValueKind == JsonValueKind.Object
                 ? DecodeShortcutBinding(scEl)
                 : null;
+            var moveShortcut = item.TryGetProperty("moveWindowShortcut", out var mscEl) && mscEl.ValueKind == JsonValueKind.Object
+                ? DecodeShortcutBinding(mscEl)
+                : null;
 
             list.Add(LogicalWorkspace.Create(
                 name: nameEl.GetString()!,
@@ -959,7 +1261,36 @@ public static class PresetSerializer
                 layoutId: layoutId,
                 assignedAppIdentifiers: assigned,
                 hideOtherApps: hideOtherApps,
-                shortcut: shortcut));
+                shortcut: shortcut,
+                moveWindowShortcut: moveShortcut));
+        }
+        return list;
+    }
+
+    private static List<WindowRule> DecodeWindowRuleArray(JsonElement el)
+    {
+        var list = new List<WindowRule>();
+        if (el.ValueKind != JsonValueKind.Array) return list;
+        foreach (var item in el.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            string? appId = null;
+            if (item.TryGetProperty("appIdentifier", out var aidEl) && aidEl.ValueKind == JsonValueKind.String)
+                appId = aidEl.GetString();
+            else if (item.TryGetProperty("bundleIdentifier", out var bidEl) && bidEl.ValueKind == JsonValueKind.String)
+                appId = bidEl.GetString();
+            if (string.IsNullOrWhiteSpace(appId)) continue;
+
+            var id = item.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : null;
+            var title = item.TryGetProperty("windowTitleContains", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() : null;
+            var tileIndex = item.TryGetProperty("tileIndex", out var tiEl) && tiEl.ValueKind == JsonValueKind.Number && tiEl.TryGetInt32(out var ti) ? ti : 1;
+            var layoutId = item.TryGetProperty("layoutID", out var lidEl) && lidEl.ValueKind == JsonValueKind.String ? lidEl.GetString() : null;
+            var displayId = item.TryGetProperty("displayID", out var didEl) && didEl.ValueKind == JsonValueKind.String ? didEl.GetString() : null;
+            var isEnabled = item.TryGetProperty("isEnabled", out var enEl) && (enEl.ValueKind == JsonValueKind.True || enEl.ValueKind == JsonValueKind.False)
+                ? enEl.GetBoolean()
+                : true;
+
+            list.Add(WindowRule.Create(appId, id, title, tileIndex, layoutId, displayId, isEnabled));
         }
         return list;
     }
@@ -1024,8 +1355,22 @@ public static class PresetSerializer
             }
         }
 
+        var cleared = new HashSet<ShortcutAction>();
+        if (el.TryGetProperty("clearedShortcutActions", out var clEl) && clEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in clEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String &&
+                    ShortcutCatalog.TryParseJsonKey(item.GetString() ?? "", out var act))
+                {
+                    cleared.Add(act);
+                }
+            }
+        }
+
         return new AppSettings
         {
+            IsPaused = BoolProp("isPaused", false),
             EnableDragToSnap = BoolProp("enableDragToSnap", true),
             DragTrigger = el.TryGetProperty("dragTrigger", out var dt) && dt.ValueKind == JsonValueKind.String
                 ? ModifierLabels.ParseDragTrigger(dt.GetString())
@@ -1039,10 +1384,24 @@ public static class PresetSerializer
             EnableDividerAutoSpan = BoolProp("enableDividerAutoSpan", true),
             EnableLinkedWindowResizing = BoolProp("enableLinkedWindowResizing", true),
             LockGridLayout = BoolProp("lockGridLayout", false),
+            RestoreSizeOnUnsnap = BoolProp("restoreSizeOnUnsnap", true),
+            EnableEdgeSnapping = BoolProp("enableEdgeSnapping", false),
+            DragActivationDelayMs = el.TryGetProperty("dragActivationDelayMs", out var dm) && dm.ValueKind == JsonValueKind.Number && dm.TryGetInt32(out var rawDelay)
+                ? AppSettings.SanitizeDragActivationDelayMs(rawDelay)
+                : 0,
+            ShowVisualFeedback = BoolProp("showVisualFeedback", true),
+            OverlayOpacity = el.TryGetProperty("overlayOpacity", out var oo) && oo.ValueKind == JsonValueKind.Number
+                ? AppSettings.SanitizeOverlayOpacity(oo.GetDouble())
+                : 1.0,
+            AutoRealignOnDisplayChange = BoolProp("autoRealignOnDisplayChange", true),
+            CheckForUpdatesAutomatically = BoolProp("checkForUpdatesAutomatically", false),
+            FollowWindowToDesktop = BoolProp("followWindowToDesktop", true),
+            RealignWindowOnDesktopMove = BoolProp("realignWindowOnDesktopMove", true),
             ShowWorkspaceNameInMenuBar = BoolProp("showWorkspaceNameInMenuBar", false),
             LaunchAtLogin = BoolProp("launchAtLogin", false),
             ExcludedAppIdentifiers = excluded,
             Shortcuts = shortcuts,
+            ClearedShortcutActions = cleared,
         };
     }
 }

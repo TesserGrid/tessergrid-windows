@@ -3,6 +3,7 @@ using WinForms = System.Windows.Forms;
 using TesserGrid.App.Native;
 using TesserGrid.App.State;
 using TesserGrid.Core.Geometry;
+using TesserGrid.Core.Localization;
 using TesserGrid.Core.Models;
 using TesserGrid.Core.Runtime;
 
@@ -51,7 +52,11 @@ internal sealed class TrayIconController : IDisposable
         }
 
         string text = "TesserGrid";
-        if (_app.State.Settings.ShowWorkspaceNameInMenuBar)
+        if (_app.State.Settings.IsPaused)
+        {
+            text = $"TesserGrid — {TesserGridStrings.T("TesserGrid Paused")}";
+        }
+        else if (_app.State.Settings.ShowWorkspaceNameInMenuBar)
         {
             string? label;
             var activeLogical = _app.Core.ActiveLogicalWorkspace;
@@ -172,10 +177,83 @@ internal sealed class TrayIconController : IDisposable
         _menu.Items.Add(header);
         _menu.Items.Add(new WinForms.ToolStripSeparator());
 
-        // Edit Grid Layout
+        // Edit Grid Layout + Quick Actions
         var editItem = new WinForms.ToolStripMenuItem("Edit Grid Layout…");
         editItem.Click += (_, _) => _app.OpenGridEditor(activeDisplay, activeSpaceId);
         _menu.Items.Add(editItem);
+
+        var quickSnapItem = new WinForms.ToolStripMenuItem(TesserGridStrings.T("Quick Snap Overlay"))
+        {
+            Enabled = !settings.IsPaused,
+        };
+        quickSnapItem.Click += (_, _) => _app.Core.ToggleQuickSnapOverlay();
+        _menu.Items.Add(quickSnapItem);
+
+        var tileAllItem = new WinForms.ToolStripMenuItem(TesserGridStrings.T("Tile All Open Windows"))
+        {
+            Enabled = !settings.IsPaused,
+        };
+        tileAllItem.Click += (_, _) => _app.Core.TileAllOpenWindows(showFeedback: true);
+        _menu.Items.Add(tileAllItem);
+
+        var swapMenu = new WinForms.ToolStripMenuItem(TesserGridStrings.T("Swap Window"))
+        {
+            Enabled = !settings.IsPaused,
+        };
+        AddDirItem(swapMenu, TesserGridStrings.T("Swap Window Left"), () => _app.Core.SwapFrontWindow(GridDirection.Left, true));
+        AddDirItem(swapMenu, TesserGridStrings.T("Swap Window Right"), () => _app.Core.SwapFrontWindow(GridDirection.Right, true));
+        AddDirItem(swapMenu, TesserGridStrings.T("Swap Window Up"), () => _app.Core.SwapFrontWindow(GridDirection.Up, true));
+        AddDirItem(swapMenu, TesserGridStrings.T("Swap Window Down"), () => _app.Core.SwapFrontWindow(GridDirection.Down, true));
+        _menu.Items.Add(swapMenu);
+
+        var allDesktops = _app.GetWorkspaces(activeDisplayId);
+        var moveDestMenu = new WinForms.ToolStripMenuItem(TesserGridStrings.T("Move to Desktop / Workspace"))
+        {
+            Enabled = !settings.IsPaused,
+        };
+        var prevDeskItem = new WinForms.ToolStripMenuItem(TesserGridStrings.T("Move Window to Previous Desktop"))
+        {
+            Enabled = allDesktops.Count >= 2,
+        };
+        prevDeskItem.Click += (_, _) => _app.Core.MoveFrontWindowToAdjacentDesktop(-1, true);
+        var nextDeskItem = new WinForms.ToolStripMenuItem(TesserGridStrings.T("Move Window to Next Desktop"))
+        {
+            Enabled = allDesktops.Count >= 2,
+        };
+        nextDeskItem.Click += (_, _) => _app.Core.MoveFrontWindowToAdjacentDesktop(1, true);
+        moveDestMenu.DropDownItems.Add(prevDeskItem);
+        moveDestMenu.DropDownItems.Add(nextDeskItem);
+
+        if (allDesktops.Count > 0)
+        {
+            moveDestMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+            foreach (var desk in allDesktops)
+            {
+                var capturedDeskId = desk.Id;
+                var dItem = new WinForms.ToolStripMenuItem(_app.Core.DisplayNameForWorkspace(desk))
+                {
+                    Enabled = !desk.IsCurrent,
+                };
+                dItem.Click += (_, _) => _app.Core.MoveFrontWindowToDesktop(capturedDeskId, true);
+                moveDestMenu.DropDownItems.Add(dItem);
+            }
+        }
+        if (logicalWorkspaces.Count > 0)
+        {
+            moveDestMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+            foreach (var ws in logicalWorkspaces)
+            {
+                var capturedWsId = ws.Id;
+                var wItem = new WinForms.ToolStripMenuItem($"Send App → {ws.DisplayName}");
+                wItem.Click += (_, _) => _app.Core.SendFrontWindowAppToLogicalWorkspace(capturedWsId, true);
+                moveDestMenu.DropDownItems.Add(wItem);
+            }
+        }
+        _menu.Items.Add(moveDestMenu);
+
+        var rulesItem = new WinForms.ToolStripMenuItem($"{TesserGridStrings.T("App Rules")}…");
+        rulesItem.Click += (_, _) => _app.OpenSettings(SettingsTab.AppRules);
+        _menu.Items.Add(rulesItem);
 
         if (logicalWorkspaces.Count == 0)
         {
@@ -315,6 +393,14 @@ internal sealed class TrayIconController : IDisposable
         _menu.Items.Add(new WinForms.ToolStripSeparator());
 
         // Feature toggles
+        var pauseToggle = new WinForms.ToolStripMenuItem(
+            settings.IsPaused ? TesserGridStrings.T("Resume TesserGrid") : TesserGridStrings.T("Pause TesserGrid"))
+        {
+            Checked = settings.IsPaused,
+        };
+        pauseToggle.Click += (_, _) => _app.Core.TogglePause(showFeedback: true);
+        _menu.Items.Add(pauseToggle);
+
         var dragToggle = new WinForms.ToolStripMenuItem("Drag-to-Snap Overlay")
         {
             Checked = settings.EnableDragToSnap,
@@ -406,6 +492,22 @@ internal sealed class TrayIconController : IDisposable
         var fullItem = new WinForms.ToolStripMenuItem("Full Grid");
         fullItem.Click += (_, _) => _app.Core.SnapFrontWindowFullGrid(showFeedback: true);
         snapMenu.DropDownItems.Add(fullItem);
+
+        var centerItem = new WinForms.ToolStripMenuItem(TesserGridStrings.T("Center Window"));
+        centerItem.Click += (_, _) => _app.Core.CenterFrontWindow(showFeedback: true);
+        snapMenu.DropDownItems.Add(centerItem);
+
+        var halvesQuartersMenu = new WinForms.ToolStripMenuItem(TesserGridStrings.T("Halves & Quarters"));
+        AddDirItem(halvesQuartersMenu, TesserGridStrings.T("Left Half"), () => _app.Core.SnapFrontWindowHalf(GridDirection.Left, true));
+        AddDirItem(halvesQuartersMenu, TesserGridStrings.T("Right Half"), () => _app.Core.SnapFrontWindowHalf(GridDirection.Right, true));
+        AddDirItem(halvesQuartersMenu, TesserGridStrings.T("Top Half"), () => _app.Core.SnapFrontWindowHalf(GridDirection.Up, true));
+        AddDirItem(halvesQuartersMenu, TesserGridStrings.T("Bottom Half"), () => _app.Core.SnapFrontWindowHalf(GridDirection.Down, true));
+        halvesQuartersMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+        AddDirItem(halvesQuartersMenu, TesserGridStrings.T("Top-Left Quarter"), () => _app.Core.SnapFrontWindowQuarter(GridDirection.Left, GridDirection.Up, true));
+        AddDirItem(halvesQuartersMenu, TesserGridStrings.T("Top-Right Quarter"), () => _app.Core.SnapFrontWindowQuarter(GridDirection.Right, GridDirection.Up, true));
+        AddDirItem(halvesQuartersMenu, TesserGridStrings.T("Bottom-Left Quarter"), () => _app.Core.SnapFrontWindowQuarter(GridDirection.Left, GridDirection.Down, true));
+        AddDirItem(halvesQuartersMenu, TesserGridStrings.T("Bottom-Right Quarter"), () => _app.Core.SnapFrontWindowQuarter(GridDirection.Right, GridDirection.Down, true));
+        snapMenu.DropDownItems.Add(halvesQuartersMenu);
 
         if (layout.IsMosaic)
         {
