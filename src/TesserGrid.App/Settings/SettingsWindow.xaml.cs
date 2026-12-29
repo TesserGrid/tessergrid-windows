@@ -1586,7 +1586,7 @@ public partial class SettingsWindow : Window
             var captured = rule;
             var layoutName = string.IsNullOrWhiteSpace(rule.LayoutId)
                 ? "Active Grid"
-                : _app.State.LayoutById(rule.LayoutId)?.Name ?? "Active Grid";
+                : _app.State.Layouts.FirstOrDefault(l => string.Equals(l.Id, rule.LayoutId, StringComparison.Ordinal))?.Name ?? "Active Grid";
             var displayName = string.IsNullOrWhiteSpace(rule.DisplayId)
                 ? "Window’s Monitor"
                 : displays.FirstOrDefault(d => string.Equals(d.Id, rule.DisplayId, StringComparison.Ordinal)) is { } matchedDisplay
