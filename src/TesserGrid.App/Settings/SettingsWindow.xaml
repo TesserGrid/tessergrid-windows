@@ -133,6 +133,18 @@
                                   Checked="OnGeneralChanged"
                                   Unchecked="OnGeneralChanged" />
 
+                        <CheckBox x:Name="AutomaticTilingCheck"
+                                  Content="Automatically Tile Windows"
+                                  Margin="0,0,0,4"
+                                  ToolTip="Keep the current arrangement until a window opens, closes, minimizes, or returns. Then use the current grid, leaving tiles occupied by app rules alone."
+                                  Checked="OnGeneralChanged"
+                                  Unchecked="OnGeneralChanged" />
+                        <TextBlock Text="Keep the current arrangement until a window opens, closes, minimizes, or returns. Then use the current grid, leaving tiles occupied by app rules alone."
+                                   FontSize="11.5"
+                                   Opacity="0.72"
+                                   TextWrapping="Wrap"
+                                   Margin="22,0,0,10" />
+
                         <CheckBox x:Name="AutoRealignCheck"
                                   Content="Auto-realign snapped windows on display changes"
                                   Margin="0,0,0,16"

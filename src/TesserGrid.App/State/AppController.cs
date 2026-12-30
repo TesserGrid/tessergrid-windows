@@ -79,6 +79,7 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
         _dragMonitor = new DragMonitor(Core, _windowManager, _dispatcher);
         _dragMonitor.StateChanged += NotifyStateChanged;
         _dragMonitor.Start();
+        Core.ResetAutomaticTilingMembership();
 
         _trayIcon = new TrayIconController(this);
 
@@ -108,10 +109,16 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
         return display is not null ? _windowManager.GetVisibleWindowsOnDisplay(display) : [];
     }
 
+    public IReadOnlyList<ManagedWindowInfo> GetAutomaticTilingCandidates() =>
+        _windowManager.GetAutomaticTilingCandidates();
+
     public GridRect? GetWindowFrame(string windowId) => _windowManager.GetWindowFrame(windowId);
 
     public bool SetWindowFrame(string windowId, GridRect frame, GridRect? constrainBounds = null) =>
         _windowManager.SetWindowFrame(windowId, frame, constrainBounds);
+
+    public Task<bool> FocusWindowAsync(string windowId, CancellationToken cancellationToken = default) =>
+        _windowManager.FocusWindowAsync(windowId, cancellationToken);
 
     public bool SwitchToWorkspace(string spaceId) =>
         _virtualDesktopManager.SwitchToWorkspace(spaceId);
@@ -729,6 +736,7 @@ internal sealed class AppController : IPlatformAdapter, IDisposable
 
     private void NotifyStateChanged()
     {
+        _dragMonitor?.SyncAutomaticTilingHooks();
         StateChanged?.Invoke();
     }
 

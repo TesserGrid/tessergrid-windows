@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using TesserGrid.Core.Geometry;
 
 namespace TesserGrid.Core.Models;
 
@@ -106,6 +107,39 @@ public sealed record GridLayout
         string? id = null,
         bool isDefault = false) =>
         new(id, name, [], [], outerMargin, cellGap, minTrackFraction, root, isDefault);
+
+    /// <summary>
+    /// Builds a one-shot Dwindle mosaic layout alternating half-splits starting from
+    /// <paramref name="bounds"/>'s longer axis, preserving this layout's <see cref="OuterMargin"/>
+    /// and <see cref="CellGap"/> without mutating the saved grid.
+    /// Returns <c>null</c> when <paramref name="windowCount"/> is out of <c>1..SplitNode.MaxDepth+1</c>
+    /// or any resolved tile falls below 80 × 80 px.
+    /// </summary>
+    public GridLayout? Dwindle(int windowCount, GridRect bounds)
+    {
+        if (windowCount < 1 || windowCount > SplitNode.MaxDepth + 1) return null;
+
+        var rect = bounds.Standardized();
+        var startWithRow = rect.Height > rect.Width;
+        var root = SplitNode.CreateLeaf();
+        for (var depth = windowCount - 2; depth >= 0; depth--)
+        {
+            var axis = ((depth % 2 == 0) != startWithRow) ? TrackAxis.Column : TrackAxis.Row;
+            root = SplitNode.CreateSplit(axis, 0.5, SplitNode.CreateLeaf(), root);
+        }
+
+        var layout = Mosaic("Dwindle", root, outerMargin: OuterMargin, cellGap: CellGap);
+        var tiles = FrameCalculator.ResolveTiles(layout, rect);
+        if (tiles.Count != windowCount) return null;
+        foreach (var tile in tiles)
+        {
+            if (tile.Rect.Width < 80.0 || tile.Rect.Height < 80.0)
+            {
+                return null;
+            }
+        }
+        return layout;
+    }
 
     public static GridLayout DefaultTwoByFour(string? id = null) =>
         Uniform("2 × 4 Default", 2, 4, id: id, isDefault: true);

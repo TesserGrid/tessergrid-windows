@@ -161,6 +161,8 @@ public sealed record AppSettings
     public double OverlayOpacity { get; init; } = 1.0;
     /// <summary>Whether to automatically realign snapped windows when display resolution, DPI, or taskbar bounds change.</summary>
     public bool AutoRealignOnDisplayChange { get; init; } = true;
+    /// <summary>Whether to automatically tile standard windows on each affected display when windows open, close, minimize, or return.</summary>
+    public bool AutomaticTiling { get; init; } = false;
     /// <summary>Opt-in automatic update checks against GitHub Releases (at most once every 24 hours; off by default).</summary>
     public bool CheckForUpdatesAutomatically { get; init; } = false;
     /// <summary>When <c>true</c>, switches to the destination Desktop after moving a window to another Virtual Desktop.</summary>

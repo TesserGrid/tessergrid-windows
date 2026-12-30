@@ -10,6 +10,10 @@ public enum ShortcutAction
     MoveToPreviousDisplay,
     MoveToNextDesktop,
     MoveToPreviousDesktop,
+    FocusLeft,
+    FocusRight,
+    FocusUp,
+    FocusDown,
     SwapLeft,
     SwapRight,
     SwapUp,
@@ -33,6 +37,7 @@ public enum ShortcutAction
     CenterWindow,
     QuickSnapOverlay,
     TileAllWindows,
+    TileDwindle,
     SnapFullGrid,
     UndoLastSnap,
     ToggleGridEditor,
@@ -45,6 +50,7 @@ public enum ShortcutAction
 public enum ShortcutCategory
 {
     Move,
+    Focus,
     Expand,
     Shrink,
     QuickSnap,
@@ -275,6 +281,10 @@ public static class ShortcutCatalog
         ShortcutAction.MoveToPreviousDisplay,
         ShortcutAction.MoveToNextDesktop,
         ShortcutAction.MoveToPreviousDesktop,
+        ShortcutAction.FocusLeft,
+        ShortcutAction.FocusRight,
+        ShortcutAction.FocusUp,
+        ShortcutAction.FocusDown,
         ShortcutAction.SwapLeft,
         ShortcutAction.SwapRight,
         ShortcutAction.SwapUp,
@@ -298,6 +308,7 @@ public static class ShortcutCatalog
         ShortcutAction.CenterWindow,
         ShortcutAction.QuickSnapOverlay,
         ShortcutAction.TileAllWindows,
+        ShortcutAction.TileDwindle,
         ShortcutAction.SnapFullGrid,
         ShortcutAction.UndoLastSnap,
         ShortcutAction.ToggleGridEditor,
@@ -310,6 +321,7 @@ public static class ShortcutCatalog
     public static readonly IReadOnlyList<ShortcutCategory> AllCategories =
     [
         ShortcutCategory.Move,
+        ShortcutCategory.Focus,
         ShortcutCategory.Expand,
         ShortcutCategory.Shrink,
         ShortcutCategory.QuickSnap,
@@ -320,6 +332,7 @@ public static class ShortcutCatalog
         new Dictionary<ShortcutCategory, string>
         {
             [ShortcutCategory.Move] = "Move Window",
+            [ShortcutCategory.Focus] = "Focus Window",
             [ShortcutCategory.Expand] = "Expand Span",
             [ShortcutCategory.Shrink] = "Shrink Span",
             [ShortcutCategory.QuickSnap] = "Quick Snap",
@@ -337,6 +350,10 @@ public static class ShortcutCatalog
             [ShortcutAction.MoveToPreviousDisplay] = new(ShortcutAction.MoveToPreviousDisplay, "moveToPreviousDisplay", "Move Window to Previous Display", ShortcutCategory.Move),
             [ShortcutAction.MoveToNextDesktop] = new(ShortcutAction.MoveToNextDesktop, "moveToNextDesktop", "Move Window to Next Desktop", ShortcutCategory.Move),
             [ShortcutAction.MoveToPreviousDesktop] = new(ShortcutAction.MoveToPreviousDesktop, "moveToPreviousDesktop", "Move Window to Previous Desktop", ShortcutCategory.Move),
+            [ShortcutAction.FocusLeft] = new(ShortcutAction.FocusLeft, "focusLeft", "Focus Window Left", ShortcutCategory.Focus),
+            [ShortcutAction.FocusRight] = new(ShortcutAction.FocusRight, "focusRight", "Focus Window Right", ShortcutCategory.Focus),
+            [ShortcutAction.FocusUp] = new(ShortcutAction.FocusUp, "focusUp", "Focus Window Up", ShortcutCategory.Focus),
+            [ShortcutAction.FocusDown] = new(ShortcutAction.FocusDown, "focusDown", "Focus Window Down", ShortcutCategory.Focus),
             [ShortcutAction.SwapLeft] = new(ShortcutAction.SwapLeft, "swapLeft", "Swap Window Left", ShortcutCategory.Move),
             [ShortcutAction.SwapRight] = new(ShortcutAction.SwapRight, "swapRight", "Swap Window Right", ShortcutCategory.Move),
             [ShortcutAction.SwapUp] = new(ShortcutAction.SwapUp, "swapUp", "Swap Window Up", ShortcutCategory.Move),
@@ -363,6 +380,7 @@ public static class ShortcutCatalog
             [ShortcutAction.CenterWindow] = new(ShortcutAction.CenterWindow, "centerWindow", "Center Window", ShortcutCategory.QuickSnap),
             [ShortcutAction.QuickSnapOverlay] = new(ShortcutAction.QuickSnapOverlay, "quickSnapOverlay", "Quick Snap Overlay", ShortcutCategory.QuickSnap),
             [ShortcutAction.TileAllWindows] = new(ShortcutAction.TileAllWindows, "tileAllWindows", "Tile All Open Windows", ShortcutCategory.QuickSnap),
+            [ShortcutAction.TileDwindle] = new(ShortcutAction.TileDwindle, "tileDwindle", "Tile Windows with Dwindle", ShortcutCategory.QuickSnap),
 
             [ShortcutAction.SnapFullGrid] = new(ShortcutAction.SnapFullGrid, "snapFullGrid", "Snap to Full Grid", ShortcutCategory.Workspace),
             [ShortcutAction.UndoLastSnap] = new(ShortcutAction.UndoLastSnap, "undoLastSnap", "Undo Last Snap", ShortcutCategory.Workspace),

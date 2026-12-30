@@ -454,6 +454,113 @@ public static class FrameCalculator
         return best;
     }
 
+    /// <summary>
+    /// Selects the best neighbor frame index in <paramref name="direction"/> from <paramref name="origin"/>.
+    /// Frames are expected in front-to-back Z-order so earlier entries break ties.
+    /// Substantially overlapping background windows are deprioritized behind adjacent/separate windows
+    /// while tolerating minor edge rounding overlaps (&lt;= 4 px).
+    /// </summary>
+    public static int? NeighborIndex(
+        GridRect origin,
+        GridDirection direction,
+        IReadOnlyList<GridRect> frames)
+    {
+        if (frames.Count == 0) return null;
+
+        var originRect = origin.Standardized();
+        int? bestIndex = null;
+        var bestOverlaps = true;
+        var bestScore = double.PositiveInfinity;
+
+        for (var i = 0; i < frames.Count; i++)
+        {
+            var frame = frames[i].Standardized();
+            var inDirection = direction switch
+            {
+                GridDirection.Left => frame.MidX < originRect.MinX + 2.0,
+                GridDirection.Right => frame.MidX > originRect.MaxX - 2.0,
+                GridDirection.Up => frame.MidY < originRect.MinY + 2.0,
+                _ => frame.MidY > originRect.MaxY - 2.0,
+            };
+            if (!inDirection) continue;
+
+            var overlaps = SignificantlyOverlaps(originRect, frame);
+            var score = DirectionalScore(originRect, frame, direction);
+
+            if (!bestIndex.HasValue)
+            {
+                bestIndex = i;
+                bestOverlaps = overlaps;
+                bestScore = score;
+                continue;
+            }
+
+            if (overlaps != bestOverlaps)
+            {
+                if (!overlaps)
+                {
+                    bestIndex = i;
+                    bestOverlaps = false;
+                    bestScore = score;
+                }
+                continue;
+            }
+
+            // Strict '<' preserves front-to-back tie breaking (earlier index wins equal scores).
+            if (score < bestScore)
+            {
+                bestIndex = i;
+                bestOverlaps = overlaps;
+                bestScore = score;
+            }
+        }
+
+        return bestIndex;
+    }
+
+    public static bool SignificantlyOverlaps(GridRect a, GridRect b, double tolerance = 4.0)
+    {
+        var intersection = a.Intersect(b);
+        return intersection.HasValue &&
+               intersection.Value.Width > tolerance &&
+               intersection.Value.Height > tolerance;
+    }
+
+    public static double DirectionalScore(GridRect origin, GridRect candidate, GridDirection direction)
+    {
+        switch (direction)
+        {
+            case GridDirection.Left:
+            {
+                var primaryGap = Math.Max(0.0, origin.MinX - candidate.MaxX);
+                var overlap = Math.Max(0.0, Math.Min(origin.MaxY, candidate.MaxY) - Math.Max(origin.MinY, candidate.MinY));
+                var perpDistance = Math.Abs(origin.MidY - candidate.MidY);
+                return primaryGap * 4.0 + (overlap > 0.0 ? perpDistance * 0.25 : perpDistance * 2.0 + 500.0);
+            }
+            case GridDirection.Right:
+            {
+                var primaryGap = Math.Max(0.0, candidate.MinX - origin.MaxX);
+                var overlap = Math.Max(0.0, Math.Min(origin.MaxY, candidate.MaxY) - Math.Max(origin.MinY, candidate.MinY));
+                var perpDistance = Math.Abs(origin.MidY - candidate.MidY);
+                return primaryGap * 4.0 + (overlap > 0.0 ? perpDistance * 0.25 : perpDistance * 2.0 + 500.0);
+            }
+            case GridDirection.Up:
+            {
+                var primaryGap = Math.Max(0.0, origin.MinY - candidate.MaxY);
+                var overlap = Math.Max(0.0, Math.Min(origin.MaxX, candidate.MaxX) - Math.Max(origin.MinX, candidate.MinX));
+                var perpDistance = Math.Abs(origin.MidX - candidate.MidX);
+                return primaryGap * 4.0 + (overlap > 0.0 ? perpDistance * 0.25 : perpDistance * 2.0 + 500.0);
+            }
+            default:
+            {
+                var primaryGap = Math.Max(0.0, candidate.MinY - origin.MaxY);
+                var overlap = Math.Max(0.0, Math.Min(origin.MaxX, candidate.MaxX) - Math.Max(origin.MinX, candidate.MinX));
+                var perpDistance = Math.Abs(origin.MidX - candidate.MidX);
+                return primaryGap * 4.0 + (overlap > 0.0 ? perpDistance * 0.25 : perpDistance * 2.0 + 500.0);
+            }
+        }
+    }
+
     private static double DistanceSq(GridPoint a, GridPoint b)
     {
         var dx = a.X - b.X;

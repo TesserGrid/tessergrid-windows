@@ -2,6 +2,21 @@
 
 All notable changes to **TesserGrid for Windows** will be documented in this file.
 
+## [0.3.0] - 2026-12-30
+
+### Added
+- **Directional Window Focus (macOS v0.3.0 Parity)**:
+  - Focus adjacent visible, resizable standard windows on the current monitor (`Focus Left`, `Focus Right`, `Focus Up`, `Focus Down`) without rearranging any windows via the System Tray **Snap Front Window → Focus Window** submenu or customizable hotkeys in **Settings → Shortcuts** (new **Focus Window** category right below **Move Window**, unassigned by default).
+  - Added `FrameCalculator.NeighborIndex` in `TesserGrid.Core` with 4 px edge-overlap tolerance, directional distance scoring, and front-to-back tie-breaking.
+  - Implemented serialized async Win32 focus execution (`AllowSetForegroundWindow` + `BringWindowToTop` + `SetForegroundWindow` with `AttachThreadInput` fallback and foreground settle polling), cancelling in-flight and queued focus tasks on Pause, keeping edge no-ops quiet, and surfacing error toasts only on activation failure.
+- **Tile Windows with Dwindle**:
+  - One-shot **Tile Windows with Dwindle** action in the System Tray menu and **Settings → Shortcuts → Quick Snap** (unassigned by default).
+  - Added `GridLayout.Dwindle` in `TesserGrid.Core` building an alternating half-split mosaic starting from the monitor's longer axis (`Column` on landscape, `Row` on portrait), preserving active margins and gaps without modifying the saved grid, guarding `> 13` windows or tiles `< 80 × 80 px`, clearing temporary snapped state while keeping Undo history, and reporting partial placement counts (`Tiled X of Y Windows`).
+- **Opt-In Automatic Window Tiling**:
+  - Added persisted `AutomaticTiling` (default `false`) in `AppSettings`, exposed as **Automatically Tile Windows** in **Settings → General** and the System Tray menu (disabled when paused).
+  - Dynamically hooks Win32 lifecycle events (`EVENT_OBJECT_CREATE/HIDE/SHOW/DESTROY`, `EVENT_SYSTEM_MINIMIZESTART/END`, `EVENT_SYSTEM_FOREGROUND`) only when enabled and unpaused, filtering strictly to top-level standard windows (`GetAutomaticTilingCandidates`), with 300 ms debounced per-monitor/Virtual-Desktop reflow, preserving current arrangements on enable, resume, cross-display move, desktop/display switch, and Grid Editor close; deferring while dragging or using Quick Snap Overlay; skipping excluded apps; and reserving per-app rule tiles with 4 px spillover tolerance.
+- **Localization, Exclusions & Tests**: Added complete Brazilian Portuguese (`pt-BR`) translations in `TesserGridStrings`, unified case-insensitive Excluded Apps matching, and added comprehensive xUnit coverage in `V030FeaturesTests`.
+
 ## [0.2.2] - 2026-12-29
 
 ### Added

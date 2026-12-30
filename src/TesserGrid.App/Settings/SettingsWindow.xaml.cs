@@ -7,6 +7,7 @@ using Microsoft.Win32;
 using TesserGrid.App.Native;
 using TesserGrid.App.State;
 using TesserGrid.Core.Geometry;
+using TesserGrid.Core.Localization;
 using TesserGrid.Core.Models;
 using TesserGrid.Core.Runtime;
 
@@ -286,6 +287,7 @@ public partial class SettingsWindow : Window
         OverlayOpacitySlider.Value = opacityPct;
         OverlayOpacityText.Text = $"{opacityPct}%";
         VisualFeedbackCheck.IsChecked = s.ShowVisualFeedback;
+        AutomaticTilingCheck.IsChecked = s.AutomaticTiling;
         AutoRealignCheck.IsChecked = s.AutoRealignOnDisplayChange;
 
         LinkedResizeCheck.IsChecked = s.EnableLinkedWindowResizing;
@@ -322,6 +324,7 @@ public partial class SettingsWindow : Window
             EnableEdgeSnapping = EdgeSnapCheck.IsChecked == true,
             EnableDividerAutoSpan = AutoSpanCheck.IsChecked == true,
             ShowVisualFeedback = VisualFeedbackCheck.IsChecked == true,
+            AutomaticTiling = AutomaticTilingCheck.IsChecked == true,
             AutoRealignOnDisplayChange = AutoRealignCheck.IsChecked == true,
             EnableLinkedWindowResizing = LinkedResizeCheck.IsChecked == true,
             LockGridLayout = LockGridCheck.IsChecked == true,
@@ -402,7 +405,7 @@ public partial class SettingsWindow : Window
         {
             ShortcutsListPanel.Children.Add(new TextBlock
             {
-                Text = ShortcutCatalog.CategoryLabels[category],
+                Text = TesserGridStrings.T(ShortcutCatalog.CategoryLabels[category]),
                 FontSize = 14,
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0, ShortcutsListPanel.Children.Count == 0 ? 0 : 14, 0, 6),
@@ -413,6 +416,7 @@ public partial class SettingsWindow : Window
                 var meta = ShortcutCatalog.Metadata[action];
                 if (meta.Category != category) continue;
 
+                var localizedTitle = TesserGridStrings.T(meta.Title);
                 var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -421,7 +425,7 @@ public partial class SettingsWindow : Window
 
                 var titleText = new TextBlock
                 {
-                    Text = meta.Title,
+                    Text = localizedTitle,
                     VerticalAlignment = VerticalAlignment.Center,
                     FontSize = 13,
                 };

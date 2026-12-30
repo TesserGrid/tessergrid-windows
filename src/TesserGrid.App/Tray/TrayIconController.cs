@@ -196,6 +196,23 @@ internal sealed class TrayIconController : IDisposable
         tileAllItem.Click += (_, _) => _app.Core.TileAllOpenWindows(showFeedback: true);
         _menu.Items.Add(tileAllItem);
 
+        var tileDwindleItem = new WinForms.ToolStripMenuItem(TesserGridStrings.T("Tile Windows with Dwindle"))
+        {
+            Enabled = !settings.IsPaused,
+        };
+        tileDwindleItem.Click += (_, _) => _app.Core.TileAllOpenWindows(showFeedback: true, dwindle: true);
+        _menu.Items.Add(tileDwindleItem);
+
+        var focusMenu = new WinForms.ToolStripMenuItem(TesserGridStrings.T("Focus Window"))
+        {
+            Enabled = !settings.IsPaused,
+        };
+        AddDirItem(focusMenu, TesserGridStrings.T("Focus Left"), () => _ = _app.Core.FocusNeighborAsync(GridDirection.Left));
+        AddDirItem(focusMenu, TesserGridStrings.T("Focus Right"), () => _ = _app.Core.FocusNeighborAsync(GridDirection.Right));
+        AddDirItem(focusMenu, TesserGridStrings.T("Focus Up"), () => _ = _app.Core.FocusNeighborAsync(GridDirection.Up));
+        AddDirItem(focusMenu, TesserGridStrings.T("Focus Down"), () => _ = _app.Core.FocusNeighborAsync(GridDirection.Down));
+        _menu.Items.Add(focusMenu);
+
         var swapMenu = new WinForms.ToolStripMenuItem(TesserGridStrings.T("Swap Window"))
         {
             Enabled = !settings.IsPaused,
@@ -407,6 +424,14 @@ internal sealed class TrayIconController : IDisposable
         };
         dragToggle.Click += (_, _) => _app.UpdateSettings(s => s with { EnableDragToSnap = !s.EnableDragToSnap });
         _menu.Items.Add(dragToggle);
+
+        var autoTileToggle = new WinForms.ToolStripMenuItem(TesserGridStrings.T("Automatically Tile Windows"))
+        {
+            Checked = settings.AutomaticTiling,
+            Enabled = !settings.IsPaused,
+        };
+        autoTileToggle.Click += (_, _) => _app.UpdateSettings(s => s with { AutomaticTiling = !s.AutomaticTiling });
+        _menu.Items.Add(autoTileToggle);
 
         var linkedToggle = new WinForms.ToolStripMenuItem("Linked Window Resizing")
         {

@@ -14,11 +14,14 @@ internal static class Win32Interop
     public const long WS_CAPTION = 0x00C00000L;
     public const long WS_THICKFRAME = 0x00040000L;
     public const long WS_CHILD = 0x40000000L;
+    public const long WS_POPUP = 0x80000000L;
     public const long WS_DISABLED = 0x08000000L;
     public const long WS_VISIBLE = 0x10000000L;
 
+    public const long WS_EX_DLGMODALFRAME = 0x00000001L;
     public const long WS_EX_TOOLWINDOW = 0x00000080L;
     public const long WS_EX_TRANSPARENT = 0x00000020L;
+    public const long WS_EX_APPWINDOW = 0x00040000L;
     public const long WS_EX_NOACTIVATE = 0x08000000L;
     public const long WS_EX_TOPMOST = 0x00000008L;
 
@@ -49,9 +52,11 @@ internal static class Win32Interop
     public const ushort VK_RIGHT = 0x27;
     public const ushort VK_LCONTROL = 0xA2;
 
-    // GetAncestor flags
+    // GetAncestor / GetWindow / Foreground flags
     public const uint GA_ROOT = 2;
     public const uint GA_ROOTOWNER = 3;
+    public const uint GW_OWNER = 4;
+    public const uint ASFW_ANY = 0xFFFFFFFF;
 
     // Monitor flags
     public const uint MONITORINFOF_PRIMARY = 0x00000001;
@@ -68,18 +73,25 @@ internal static class Win32Interop
     public const uint MOD_NOREPEAT = 0x4000;
 
     // WinEventHook constants
+    public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
     public const uint EVENT_SYSTEM_MOVESIZESTART = 0x000A;
     public const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
+    public const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
+    public const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
+    public const uint EVENT_OBJECT_CREATE = 0x8000;
     public const uint EVENT_OBJECT_DESTROY = 0x8001;
     public const uint EVENT_OBJECT_SHOW = 0x8002;
+    public const uint EVENT_OBJECT_HIDE = 0x8003;
     public const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
     public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     public const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
     public const int OBJID_WINDOW = 0;
+    public const int CHILDID_SELF = 0;
 
     // Virtual Keys
     public const int VK_LBUTTON = 0x01;
     public const int VK_RBUTTON = 0x02;
+    public const int VK_MBUTTON = 0x04;
     public const int VK_SHIFT = 0x10;
     public const int VK_CONTROL = 0x11;
     public const int VK_MENU = 0x12; // Alt
@@ -255,6 +267,21 @@ internal static class Win32Interop
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AllowSetForegroundWindow(uint dwProcessId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
@@ -345,6 +372,9 @@ internal static class Win32Interop
     public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
     public static bool IsKeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+
+    public static bool IsAnyMouseButtonDown() =>
+        IsKeyDown(VK_LBUTTON) || IsKeyDown(VK_RBUTTON) || IsKeyDown(VK_MBUTTON);
 
     public static ModifierState GetCurrentModifiers() => new(
         Shift: IsKeyDown(VK_SHIFT),

@@ -194,6 +194,192 @@ internal sealed class WindowManager
         return results;
     }
 
+    /// <summary>
+    /// Returns all visible, resizable, standard top-level windows across all monitors in front-to-back Z-order,
+    /// excluding dialogs, modal frames, owned floating utility windows, tool windows, and cloaked windows.
+    /// </summary>
+    public IReadOnlyList<ManagedWindowInfo> GetAutomaticTilingCandidates()
+    {
+        var results = new List<ManagedWindowInfo>();
+        var pidCache = new Dictionary<uint, string>();
+
+        Win32Interop.EnumWindows((hwnd, _) =>
+        {
+            if (!IsStandardAutomaticTilingWindow(hwnd)) return true;
+            var frame = GetVisualWindowFrame(hwnd);
+            if (!frame.HasValue || frame.Value.Width < 80 || frame.Value.Height < 80) return true;
+
+            var appId = GetProcessAppId(hwnd, pidCache);
+            var title = Win32Interop.GetWindowTitle(hwnd);
+            results.Add(new ManagedWindowInfo(
+                Id: FormatWindowId(hwnd),
+                AppId: appId,
+                Title: title,
+                Frame: frame.Value,
+                IsMovable: true,
+                IsResizable: true));
+            return true;
+        }, IntPtr.Zero);
+
+        return results;
+    }
+
+    /// <summary>
+    /// Fast pre-filter for WinEvent lifecycle notifications so child controls, tooltips, dialogs,
+    /// and shell popups never trigger automatic-tiling storms.
+    /// </summary>
+    public bool IsTopLevelStandardCandidateForEvent(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !Win32Interop.IsWindow(hwnd)) return false;
+        if (hwnd == Win32Interop.GetShellWindow()) return false;
+        if (Win32Interop.GetAncestor(hwnd, Win32Interop.GA_ROOT) != hwnd) return false;
+
+        Win32Interop.GetWindowThreadProcessId(hwnd, out var pid);
+        if (pid == 0 || pid == _ownPid) return false;
+
+        var style = Win32Interop.GetWindowLongPtr(hwnd, Win32Interop.GWL_STYLE);
+        if ((style & Win32Interop.WS_CHILD) != 0 || (style & Win32Interop.WS_DISABLED) != 0) return false;
+
+        var exStyle = Win32Interop.GetWindowLongPtr(hwnd, Win32Interop.GWL_EXSTYLE);
+        if ((exStyle & Win32Interop.WS_EX_TOOLWINDOW) != 0) return false;
+        if ((exStyle & Win32Interop.WS_EX_DLGMODALFRAME) != 0) return false;
+        if (Win32Interop.GetWindow(hwnd, Win32Interop.GW_OWNER) != IntPtr.Zero &&
+            (exStyle & Win32Interop.WS_EX_APPWINDOW) == 0)
+        {
+            return false;
+        }
+        if ((style & Win32Interop.WS_POPUP) != 0 &&
+            (style & Win32Interop.WS_CAPTION) == 0 &&
+            (exStyle & Win32Interop.WS_EX_APPWINDOW) == 0)
+        {
+            return false;
+        }
+
+        var className = Win32Interop.GetWindowClassName(hwnd);
+        if (IgnoredClasses.Contains(className) || string.Equals(className, "#32770", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private bool IsStandardAutomaticTilingWindow(IntPtr hwnd)
+    {
+        if (!IsManageableWindow(hwnd)) return false;
+        if (Win32Interop.GetAncestor(hwnd, Win32Interop.GA_ROOT) != hwnd) return false;
+
+        var style = Win32Interop.GetWindowLongPtr(hwnd, Win32Interop.GWL_STYLE);
+        if ((style & Win32Interop.WS_THICKFRAME) == 0) return false;
+
+        var exStyle = Win32Interop.GetWindowLongPtr(hwnd, Win32Interop.GWL_EXSTYLE);
+        if ((exStyle & Win32Interop.WS_EX_DLGMODALFRAME) != 0) return false;
+        if (Win32Interop.GetWindow(hwnd, Win32Interop.GW_OWNER) != IntPtr.Zero &&
+            (exStyle & Win32Interop.WS_EX_APPWINDOW) == 0)
+        {
+            return false;
+        }
+        if ((style & Win32Interop.WS_POPUP) != 0 &&
+            (style & Win32Interop.WS_CAPTION) == 0 &&
+            (exStyle & Win32Interop.WS_EX_APPWINDOW) == 0)
+        {
+            return false;
+        }
+
+        var className = Win32Interop.GetWindowClassName(hwnd);
+        if (string.Equals(className, "#32770", StringComparison.Ordinal)) return false;
+
+        return true;
+    }
+
+    /// <summary>
+    /// Brings <paramref name="windowId"/> to the foreground and waits briefly for Windows to settle
+    /// foreground focus, using <c>AttachThreadInput</c> fallback when direct <c>SetForegroundWindow</c>
+    /// is blocked by foreground lock rules.
+    /// </summary>
+    public async Task<bool> FocusWindowAsync(string windowId, CancellationToken cancellationToken = default)
+    {
+        if (!TryParseWindowId(windowId, out var hwnd) ||
+            !Win32Interop.IsWindow(hwnd) ||
+            !Win32Interop.IsWindowVisible(hwnd))
+        {
+            return false;
+        }
+
+        if (Win32Interop.IsIconic(hwnd))
+        {
+            Win32Interop.ShowWindow(hwnd, Win32Interop.SW_RESTORE);
+        }
+
+        TryActivateWindow(hwnd);
+
+        for (var attempt = 0; attempt <= 8; attempt++)
+        {
+            if (attempt > 0)
+            {
+                try
+                {
+                    await Task.Delay(40, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    return false;
+                }
+            }
+            if (cancellationToken.IsCancellationRequested || !Win32Interop.IsWindow(hwnd))
+            {
+                return false;
+            }
+            if (IsWindowForeground(hwnd))
+            {
+                return true;
+            }
+            if (attempt == 2)
+            {
+                TryActivateWindow(hwnd);
+            }
+        }
+
+        return IsWindowForeground(hwnd);
+    }
+
+    private static void TryActivateWindow(IntPtr hwnd)
+    {
+        Win32Interop.AllowSetForegroundWindow(Win32Interop.ASFW_ANY);
+        Win32Interop.BringWindowToTop(hwnd);
+        Win32Interop.SetForegroundWindow(hwnd);
+        if (IsWindowForeground(hwnd)) return;
+
+        var currentThread = Win32Interop.GetCurrentThreadId();
+        var fg = Win32Interop.GetForegroundWindow();
+        var fgThread = fg != IntPtr.Zero ? Win32Interop.GetWindowThreadProcessId(fg, out _) : 0;
+        var targetThread = Win32Interop.GetWindowThreadProcessId(hwnd, out _);
+
+        var attachedToFg = fgThread != 0 && fgThread != currentThread &&
+                           Win32Interop.AttachThreadInput(currentThread, fgThread, true);
+        var attachedToTarget = targetThread != 0 && targetThread != currentThread && targetThread != fgThread &&
+                               Win32Interop.AttachThreadInput(currentThread, targetThread, true);
+        try
+        {
+            Win32Interop.BringWindowToTop(hwnd);
+            Win32Interop.SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            if (attachedToTarget) Win32Interop.AttachThreadInput(currentThread, targetThread, false);
+            if (attachedToFg) Win32Interop.AttachThreadInput(currentThread, fgThread, false);
+        }
+    }
+
+    private static bool IsWindowForeground(IntPtr targetHwnd)
+    {
+        var fg = Win32Interop.GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        if (fg == targetHwnd) return true;
+        var root = Win32Interop.GetAncestor(fg, Win32Interop.GA_ROOT);
+        return root == targetHwnd;
+    }
+
     public IReadOnlyList<RunningAppInfo> GetRunningExternalApps()
     {
         var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

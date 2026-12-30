@@ -107,12 +107,28 @@ public sealed class ModelsAndSettingsTests
     }
 
     [Fact]
-    public void ShortcutCatalog_CoversAll38ActionsWithoutDefaultConflicts()
+    public void ShortcutCatalog_CoversAll43ActionsWithoutDefaultConflicts()
     {
-        Assert.Equal(38, ShortcutCatalog.AllActions.Count);
+        Assert.Equal(43, ShortcutCatalog.AllActions.Count);
         var defaults = ShortcutCatalog.DefaultWindowsShortcuts();
         Assert.Equal(22, defaults.Count);
         Assert.Empty(ShortcutCatalog.FindConflicts(defaults));
+
+        Assert.Equal(ShortcutCategory.Move, ShortcutCatalog.AllCategories[0]);
+        Assert.Equal(ShortcutCategory.Focus, ShortcutCatalog.AllCategories[1]);
+        foreach (var focusAction in new[]
+        {
+            ShortcutAction.FocusLeft,
+            ShortcutAction.FocusRight,
+            ShortcutAction.FocusUp,
+            ShortcutAction.FocusDown,
+        })
+        {
+            Assert.Equal(ShortcutCategory.Focus, ShortcutCatalog.Metadata[focusAction].Category);
+            Assert.False(defaults.ContainsKey(focusAction));
+        }
+        Assert.Equal(ShortcutCategory.QuickSnap, ShortcutCatalog.Metadata[ShortcutAction.TileDwindle].Category);
+        Assert.False(defaults.ContainsKey(ShortcutAction.TileDwindle));
 
         foreach (var action in ShortcutCatalog.AllActions)
         {

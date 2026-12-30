@@ -52,6 +52,25 @@ public sealed record QuickSnapOverlayState(
     string? WindowAppName,
     double OverlayOpacity = 1.0);
 
+public enum FocusNeighborResult
+{
+    Focused,
+    NoNeighbor,
+    Failed,
+}
+
+public sealed record AutomaticMembership(string? SpaceId, IReadOnlySet<string> WindowIds)
+{
+    public bool ShouldTile(AutomaticMembership? previous)
+    {
+        if (previous is null || !string.Equals(previous.SpaceId, SpaceId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        return WindowIds.Count > 0 && !WindowIds.SetEquals(previous.WindowIds);
+    }
+}
+
 public interface IPlatformAdapter
 {
     IReadOnlyList<DisplayInfo> GetDisplays();
@@ -59,8 +78,12 @@ public interface IPlatformAdapter
     IReadOnlyList<WorkspaceInfo> GetWorkspaces(string? displayId = null);
     ManagedWindowInfo? GetFocusedWindow();
     IReadOnlyList<ManagedWindowInfo> GetVisibleWindows(string displayId) => [];
+    IReadOnlyList<ManagedWindowInfo> GetAutomaticTilingCandidates() =>
+        GetDisplays().SelectMany(d => GetVisibleWindows(d.Id)).ToList();
     GridRect? GetWindowFrame(string windowId);
     bool SetWindowFrame(string windowId, GridRect frame, GridRect? constrainBounds = null);
+    Task<bool> FocusWindowAsync(string windowId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
     void PersistState(WorkspaceState state);
     void ShowDragOverlay(OverlayState overlay);
     void HideOverlay();
@@ -204,6 +227,11 @@ public sealed class TesserGridController
     private readonly Queue<string> _snappedWindowOrder = new();
     private readonly HashSet<string> _ruleAppliedWindowIds = new(StringComparer.Ordinal);
     private readonly Queue<string> _ruleAppliedOrder = new();
+    private readonly Dictionary<string, AutomaticMembership> _automaticMembership = new(StringComparer.Ordinal);
+    private readonly object _focusQueueLock = new();
+    private Task _focusTailTask = Task.CompletedTask;
+    private CancellationTokenSource _focusCts = new();
+    private Guid _focusSession = Guid.NewGuid();
     private MoveDragSession? _moveDrag;
     private ResizeDragSession? _resizeDrag;
     private QuickSnapContext? _quickSnapContext;
@@ -216,6 +244,7 @@ public sealed class TesserGridController
 
     public WorkspaceState State => _state;
     public bool IsPaused => _state.Settings.IsPaused;
+    public bool AutomaticTiling => _state.Settings.AutomaticTiling;
     public IReadOnlyList<WindowRule> WindowRules => _state.WindowRules;
     public bool IsQuickSnapOverlayOpen => _quickSnapContext is not null;
     public List<GridLayout> DefaultLayouts => GridLayout.GetDefaultLayouts(_state.Layouts);
@@ -500,8 +529,12 @@ public sealed class TesserGridController
 
         if (workspace.AssignedAppIdentifiers.Count > 0)
         {
-            var assigned = new HashSet<string>(workspace.AssignedAppIdentifiers, StringComparer.OrdinalIgnoreCase);
-            var excluded = new HashSet<string>(_state.Settings.ExcludedAppIdentifiers, StringComparer.OrdinalIgnoreCase);
+            var assigned = new HashSet<string>(
+                workspace.AssignedAppIdentifiers.Select(s => s.Trim()).Where(s => s.Length > 0),
+                StringComparer.OrdinalIgnoreCase);
+            var excluded = new HashSet<string>(
+                _state.Settings.ExcludedAppIdentifiers.Select(s => s.Trim()).Where(s => s.Length > 0),
+                StringComparer.OrdinalIgnoreCase);
             _adapter.ApplyWorkspaceAppVisibility(assigned, workspace.HideOtherApps, excluded);
         }
 
@@ -571,8 +604,12 @@ public sealed class TesserGridController
             var activeWs = _state.LogicalWorkspaces.FirstOrDefault(w => string.Equals(w.Id, activeId, StringComparison.Ordinal));
             if (activeWs is not null && activeWs.AssignedAppIdentifiers.Count > 0 && activeWs.HideOtherApps)
             {
-                var assigned = new HashSet<string>(activeWs.AssignedAppIdentifiers, StringComparer.OrdinalIgnoreCase);
-                var excluded = new HashSet<string>(_state.Settings.ExcludedAppIdentifiers, StringComparer.OrdinalIgnoreCase);
+                var assigned = new HashSet<string>(
+                    activeWs.AssignedAppIdentifiers.Select(s => s.Trim()).Where(s => s.Length > 0),
+                    StringComparer.OrdinalIgnoreCase);
+                var excluded = new HashSet<string>(
+                    _state.Settings.ExcludedAppIdentifiers.Select(s => s.Trim()).Where(s => s.Length > 0),
+                    StringComparer.OrdinalIgnoreCase);
                 _adapter.ApplyWorkspaceAppVisibility(assigned, true, excluded);
             }
         }
@@ -630,6 +667,7 @@ public sealed class TesserGridController
         }
 
         if (showFeedback) EmitToast(ctx.Value.Display, TesserGridStrings.T("Moved Window"), targetTitle);
+        ResetAutomaticTilingMembership();
         return true;
     }
 
@@ -698,14 +736,44 @@ public sealed class TesserGridController
             var layout = _state.ResolveLayoutForWorkspace(targetDisplay.Id, spaceId);
             EmitToast(targetDisplay, title, layout.Name);
         }
+        ResetAutomaticTilingMembership();
         return true;
     }
 
-    public void SetGridEditorOpen(bool open) => IsGridEditorOpen = open;
+    public void SetGridEditorOpen(bool open)
+    {
+        var wasOpen = IsGridEditorOpen;
+        IsGridEditorOpen = open;
+        if (wasOpen && !open)
+        {
+            ResetAutomaticTilingMembership();
+        }
+    }
 
     public void ReplaceState(WorkspaceState nextState, bool persist = true)
     {
+        var prev = _state;
         _state = nextState;
+
+        if (!prev.Settings.IsPaused && nextState.Settings.IsPaused)
+        {
+            CancelAllFocusTasks();
+            CancelDrag();
+            DismissQuickSnapOverlay();
+        }
+
+        if (!ExcludedListsEqual(prev.Settings.ExcludedAppIdentifiers, nextState.Settings.ExcludedAppIdentifiers))
+        {
+            PruneExcludedSnappedWindows();
+        }
+
+        if (prev.Settings.AutomaticTiling != nextState.Settings.AutomaticTiling ||
+            prev.Settings.IsPaused != nextState.Settings.IsPaused ||
+            !ExcludedListsEqual(prev.Settings.ExcludedAppIdentifiers, nextState.Settings.ExcludedAppIdentifiers))
+        {
+            ResetAutomaticTilingMembership();
+        }
+
         if (persist) _adapter.PersistState(_state);
     }
 
@@ -753,6 +821,10 @@ public sealed class TesserGridController
             case ShortcutAction.MoveToPreviousDisplay: MoveFrontWindowToAdjacentDisplay(-1, true); break;
             case ShortcutAction.MoveToNextDesktop: MoveFrontWindowToAdjacentDesktop(1, true); break;
             case ShortcutAction.MoveToPreviousDesktop: MoveFrontWindowToAdjacentDesktop(-1, true); break;
+            case ShortcutAction.FocusLeft: _ = FocusNeighborAsync(GridDirection.Left); break;
+            case ShortcutAction.FocusRight: _ = FocusNeighborAsync(GridDirection.Right); break;
+            case ShortcutAction.FocusUp: _ = FocusNeighborAsync(GridDirection.Up); break;
+            case ShortcutAction.FocusDown: _ = FocusNeighborAsync(GridDirection.Down); break;
             case ShortcutAction.SwapLeft: SwapFrontWindow(GridDirection.Left, true); break;
             case ShortcutAction.SwapRight: SwapFrontWindow(GridDirection.Right, true); break;
             case ShortcutAction.SwapUp: SwapFrontWindow(GridDirection.Up, true); break;
@@ -776,6 +848,7 @@ public sealed class TesserGridController
             case ShortcutAction.CenterWindow: CenterFrontWindow(true); break;
             case ShortcutAction.QuickSnapOverlay: ToggleQuickSnapOverlay(); break;
             case ShortcutAction.TileAllWindows: TileAllOpenWindows(true); break;
+            case ShortcutAction.TileDwindle: TileAllOpenWindows(showFeedback: true, dwindle: true); break;
             case ShortcutAction.SnapFullGrid: SnapFrontWindowFullGrid(true); break;
             case ShortcutAction.UndoLastSnap: UndoLastSnap(true); break;
             case ShortcutAction.ToggleGridEditor:
@@ -799,7 +872,8 @@ public sealed class TesserGridController
         GridLayout layout,
         DisplayInfo display,
         string? spaceId,
-        GridRect? overrideUndoFrame = null)
+        GridRect? overrideUndoFrame = null,
+        bool trackSnappedState = true)
     {
         if (IsAppExcluded(window.AppId) || !window.IsResizable) return false;
 
@@ -814,7 +888,14 @@ public sealed class TesserGridController
         var applied = _adapter.SetWindowFrame(window.Id, targetFrame, display.WorkArea);
         if (applied)
         {
-            RecordSnappedEntry(new SnappedWindowEntry(window.Id, window.AppId, display.Id, spaceId, clamped, origW, origH));
+            if (trackSnappedState)
+            {
+                RecordSnappedEntry(new SnappedWindowEntry(window.Id, window.AppId, display.Id, spaceId, clamped, origW, origH));
+            }
+            else
+            {
+                _snappedWindows.Remove(window.Id);
+            }
         }
         return applied;
     }
@@ -926,22 +1007,21 @@ public sealed class TesserGridController
         _adapter.HideQuickSnapOverlay();
     }
 
-    public int TileAllOpenWindows(bool showFeedback = false)
+    public int TileAllOpenWindows(bool showFeedback = false, bool dwindle = false)
     {
         if (_state.Settings.IsPaused) return 0;
         var display = ResolveActiveDisplay();
         if (display is null) return 0;
         var spaceId = _adapter.GetActiveWorkspace(display.Id)?.Id;
         var layout = _state.ResolveLayoutForWorkspace(display.Id, spaceId);
-        var tiles = FrameCalculator.ResolveTiles(layout, display.WorkArea);
-        if (tiles.Count == 0) return 0;
+        var subtitle = dwindle ? "Dwindle" : layout.Name;
 
         var visible = _adapter.GetVisibleWindows(display.Id)
             .Where(w => !IsAppExcluded(w.AppId) && w.IsResizable)
             .ToList();
         if (visible.Count == 0)
         {
-            if (showFeedback) EmitToast(display, TesserGridStrings.T("No Windows to Tile"), layout.Name);
+            if (showFeedback) EmitToast(display, TesserGridStrings.T("No Windows to Tile"), subtitle);
             return 0;
         }
 
@@ -957,11 +1037,26 @@ public sealed class TesserGridController
             }
         }
 
+        if (dwindle)
+        {
+            var temporary = layout.Dwindle(visible.Count, display.WorkArea);
+            if (temporary is null)
+            {
+                if (showFeedback) EmitToast(display, TesserGridStrings.T("Too Many Windows for Dwindle"), string.Empty);
+                return 0;
+            }
+            layout = temporary;
+        }
+
+        var tiles = FrameCalculator.ResolveTiles(layout, display.WorkArea);
+        if (tiles.Count == 0) return 0;
+
         var tiledCount = 0;
         for (var i = 0; i < visible.Count; i++)
         {
             var tile = tiles[i % tiles.Count];
-            if (SnapWindow(visible[i], SnapTarget.FromTile(tile), layout, display, spaceId))
+            // Temporary Dwindle mosaic IDs have no meaning in the active saved grid.
+            if (SnapWindow(visible[i], SnapTarget.FromTile(tile), layout, display, spaceId, trackSnappedState: !dwindle))
             {
                 tiledCount++;
             }
@@ -969,12 +1064,310 @@ public sealed class TesserGridController
 
         if (showFeedback)
         {
-            var heading = tiledCount == 1
-                ? TesserGridStrings.T("Tiled 1 Window")
-                : TesserGridStrings.Format("Tiled {0} Windows", tiledCount);
-            EmitToast(display, heading, layout.Name);
+            if (dwindle && tiledCount < visible.Count)
+            {
+                EmitToast(display, TesserGridStrings.Format("Tiled {0} of {1} Windows", tiledCount, visible.Count), subtitle);
+                return tiledCount;
+            }
+            var heading = tiledCount == 0
+                ? TesserGridStrings.T("No Windows to Tile")
+                : tiledCount == 1
+                    ? TesserGridStrings.T("Tiled 1 Window")
+                    : TesserGridStrings.Format("Tiled {0} Windows", tiledCount);
+            EmitToast(display, heading, subtitle);
         }
         return tiledCount;
+    }
+
+    // Directional Window Focus (serialized async queue with pause cancellation)
+
+    public void CancelAllFocusTasks()
+    {
+        CancellationTokenSource oldCts;
+        Task oldTail;
+        lock (_focusQueueLock)
+        {
+            _focusSession = Guid.NewGuid();
+            oldCts = _focusCts;
+            oldTail = _focusTailTask;
+            _focusCts = new CancellationTokenSource();
+            _focusTailTask = Task.CompletedTask;
+        }
+
+        try { oldCts.Cancel(); } catch { /* ignore */ }
+        _ = oldTail.ContinueWith(_ =>
+        {
+            try { oldCts.Dispose(); } catch { /* ignore */ }
+        }, TaskScheduler.Default);
+    }
+
+    public Task EnqueueFocus(Func<CancellationToken, Task> operation)
+    {
+        Task previous;
+        Guid session;
+        CancellationToken ct;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        lock (_focusQueueLock)
+        {
+            previous = _focusTailTask;
+            session = _focusSession;
+            ct = _focusCts.Token;
+            _focusTailTask = gate.Task;
+        }
+
+        return RunAsync();
+
+        async Task RunAsync()
+        {
+            try
+            {
+                try { await previous; } catch { /* prior task failed or cancelled */ }
+                if (session != _focusSession || _state.Settings.IsPaused || ct.IsCancellationRequested)
+                {
+                    return;
+                }
+                await operation(ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // Cancelled via pause or reset
+            }
+            finally
+            {
+                gate.TrySetResult();
+            }
+        }
+    }
+
+    public async Task<FocusNeighborResult> FocusNeighborAsync(GridDirection direction)
+    {
+        if (_state.Settings.IsPaused) return FocusNeighborResult.NoNeighbor;
+
+        Guid session;
+        lock (_focusQueueLock)
+        {
+            session = _focusSession;
+        }
+
+        var result = FocusNeighborResult.NoNeighbor;
+        await EnqueueFocus(async ct =>
+        {
+            // Resolve the origin only after the previous activation has settled.
+            if (session != _focusSession || _state.Settings.IsPaused || ct.IsCancellationRequested) return;
+
+            var focused = FocusedEligibleWindow();
+            if (focused is null) return;
+
+            var originFrame = _adapter.GetWindowFrame(focused.Id) ?? focused.Frame;
+            var displays = _adapter.GetDisplays();
+            var display = DisplayHelpers.DisplayForWindowFrame(displays, originFrame)
+                          ?? DisplayHelpers.PrimaryDisplay(displays);
+            if (display is null) return;
+
+            var candidates = _adapter.GetVisibleWindows(display.Id)
+                .Where(w => !string.Equals(w.Id, focused.Id, StringComparison.Ordinal) &&
+                            !IsAppExcluded(w.AppId) &&
+                            w.IsResizable)
+                .ToList();
+            if (candidates.Count == 0)
+            {
+                result = FocusNeighborResult.NoNeighbor;
+                return;
+            }
+
+            var frames = candidates
+                .Select(c => _adapter.GetWindowFrame(c.Id) ?? c.Frame)
+                .ToList();
+            var neighborIdx = FrameCalculator.NeighborIndex(originFrame, direction, frames);
+            if (!neighborIdx.HasValue)
+            {
+                result = FocusNeighborResult.NoNeighbor;
+                return;
+            }
+
+            var target = candidates[neighborIdx.Value];
+            var activated = await _adapter.FocusWindowAsync(target.Id, ct);
+            if (ct.IsCancellationRequested || session != _focusSession || _state.Settings.IsPaused)
+            {
+                result = FocusNeighborResult.NoNeighbor;
+                return;
+            }
+
+            if (activated)
+            {
+                result = FocusNeighborResult.Focused;
+            }
+            else
+            {
+                result = FocusNeighborResult.Failed;
+                EmitToast(display, TesserGridStrings.T("Unable to Focus Window"), string.Empty);
+            }
+        });
+
+        return result;
+    }
+
+    // Opt-In Automatic Window Tiling
+
+    public bool IsInAutomaticMembership(string windowId)
+    {
+        if (string.IsNullOrEmpty(windowId)) return false;
+        foreach (var membership in _automaticMembership.Values)
+        {
+            if (membership.WindowIds.Contains(windowId)) return true;
+        }
+        return false;
+    }
+
+    public void ResetAutomaticTilingMembership(bool captureBaseline = true)
+    {
+        _automaticMembership.Clear();
+        if (captureBaseline && _state.Settings.AutomaticTiling && !_state.Settings.IsPaused)
+        {
+            // Capture the current baseline immediately without moving any windows.
+            UpdateAutomaticTilingMembership();
+        }
+    }
+
+    public int UpdateAutomaticTilingMembership()
+    {
+        if (!_state.Settings.AutomaticTiling ||
+            _state.Settings.IsPaused ||
+            IsGridEditorOpen ||
+            IsQuickSnapOverlayOpen ||
+            IsMoveDragActive ||
+            IsResizeDragActive)
+        {
+            return 0;
+        }
+
+        var displays = _adapter.GetDisplays();
+        if (displays.Count == 0) return 0;
+
+        var rawCandidates = _adapter.GetAutomaticTilingCandidates();
+        var grouped = new Dictionary<string, List<(ManagedWindowInfo Window, GridRect Frame)>>(StringComparer.Ordinal);
+        var seenWindowIds = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var candidate in rawCandidates)
+        {
+            if (!seenWindowIds.Add(candidate.Id)) continue;
+            if (IsAppExcluded(candidate.AppId) || !candidate.IsResizable) continue;
+            var frame = _adapter.GetWindowFrame(candidate.Id) ?? candidate.Frame;
+            var display = DisplayHelpers.DisplayForWindowFrame(displays, frame);
+            if (display is null) continue;
+            if (!grouped.TryGetValue(display.Id, out var list))
+            {
+                list = [];
+                grouped[display.Id] = list;
+            }
+            list.Add((candidate, frame));
+        }
+
+        var focused = FocusedEligibleWindow();
+        var tiledCount = 0;
+
+        foreach (var display in displays)
+        {
+            var windows = grouped.TryGetValue(display.Id, out var list)
+                ? list
+                : new List<(ManagedWindowInfo Window, GridRect Frame)>();
+            if (focused is not null && windows.Count > 1)
+            {
+                var idx = windows.FindIndex(entry => string.Equals(entry.Window.Id, focused.Id, StringComparison.Ordinal));
+                if (idx > 0)
+                {
+                    var item = windows[idx];
+                    windows.RemoveAt(idx);
+                    windows.Insert(0, item);
+                }
+            }
+
+            var spaceId = _adapter.GetActiveWorkspace(display.Id)?.Id;
+            var membership = new AutomaticMembership(
+                spaceId,
+                new HashSet<string>(windows.Select(entry => entry.Window.Id), StringComparer.Ordinal));
+
+            _automaticMembership.TryGetValue(display.Id, out var previous);
+            if (membership.ShouldTile(previous))
+            {
+                tiledCount += ReflowAutomaticTiling(windows, display, spaceId);
+            }
+
+            // Always advance the membership baseline so unmovable windows or fully-reserved layouts
+            // cannot trigger repeated reflows on subsequent lifecycle notifications.
+            _automaticMembership[display.Id] = membership;
+        }
+
+        return tiledCount;
+    }
+
+    public static List<ResolvedTile> AvailableTiles(
+        IReadOnlyList<ResolvedTile> tiles,
+        IReadOnlyList<GridRect> reserving,
+        double overlapTolerance = 4.0)
+    {
+        if (reserving.Count == 0) return tiles.ToList();
+
+        var standardizedFrames = reserving.Select(f => f.Standardized()).ToList();
+        var available = new List<ResolvedTile>(tiles.Count);
+        foreach (var tile in tiles)
+        {
+            var tileRect = tile.Rect.Standardized();
+            var isReserved = false;
+            foreach (var frame in standardizedFrames)
+            {
+                if (FrameCalculator.SignificantlyOverlaps(tileRect, frame, overlapTolerance))
+                {
+                    isReserved = true;
+                    break;
+                }
+            }
+            if (!isReserved)
+            {
+                available.Add(tile);
+            }
+        }
+        return available;
+    }
+
+    private int ReflowAutomaticTiling(
+        List<(ManagedWindowInfo Window, GridRect Frame)> candidates,
+        DisplayInfo display,
+        string? spaceId)
+    {
+        var layout = _state.ResolveLayoutForWorkspace(display.Id, spaceId);
+        var reserved = new List<GridRect>();
+        var windowsToTile = new List<ManagedWindowInfo>();
+
+        foreach (var (window, frame) in candidates)
+        {
+            if (_state.WindowRules.Count > 0 &&
+                _state.MatchingWindowRule(window.AppId, window.Title) is not null)
+            {
+                reserved.Add(frame);
+            }
+            else
+            {
+                windowsToTile.Add(window);
+            }
+        }
+
+        if (windowsToTile.Count == 0) return 0;
+
+        var tiles = AvailableTiles(FrameCalculator.ResolveTiles(layout, display.WorkArea), reserved);
+        if (tiles.Count == 0) return 0;
+
+        var count = 0;
+        var limit = Math.Min(windowsToTile.Count, tiles.Count);
+        for (var i = 0; i < limit; i++)
+        {
+            if (SnapWindow(windowsToTile[i], tiles[i].Target, layout, display, spaceId))
+            {
+                count++;
+            }
+        }
+        return count;
     }
 
     public bool SwapFrontWindow(GridDirection direction, bool showFeedback = false)
@@ -1140,6 +1533,7 @@ public sealed class TesserGridController
         }
 
         var ok = SnapWindow(focused, dstTarget, dstLayout, dstDisplay, dstSpace);
+        if (ok) ResetAutomaticTilingMembership();
         if (ok && showFeedback) EmitSnapFeedback(dstDisplay, dstLayout, dstTarget);
         return ok;
     }
@@ -1200,10 +1594,12 @@ public sealed class TesserGridController
         var nextPaused = !_state.Settings.IsPaused;
         if (nextPaused)
         {
+            CancelAllFocusTasks();
             CancelDrag();
             DismissQuickSnapOverlay();
         }
         _state = _state with { Settings = _state.Settings with { IsPaused = nextPaused } };
+        ResetAutomaticTilingMembership();
         _adapter.PersistState(_state);
 
         if (showFeedback)
@@ -1246,6 +1642,7 @@ public sealed class TesserGridController
 
     public void RealignAllDisplays()
     {
+        ResetAutomaticTilingMembership();
         if (_state.Settings.IsPaused || !_state.Settings.AutoRealignOnDisplayChange) return;
         foreach (var display in _adapter.GetDisplays())
         {
@@ -1366,6 +1763,8 @@ public sealed class TesserGridController
     public void ResetAllSettingsToDefaults()
     {
         _state = _state.ResetSettingsToDefaults();
+        CancelAllFocusTasks();
+        ResetAutomaticTilingMembership();
         _adapter.PersistState(_state);
     }
 
@@ -1828,40 +2227,31 @@ public sealed class TesserGridController
             bounds);
     }
 
-    private static double DirectionalSwapScore(GridRect origin, GridRect candidate, GridDirection direction)
+    private static bool ExcludedListsEqual(IReadOnlyList<string> a, IReadOnlyList<string> b)
     {
-        switch (direction)
+        var setA = new HashSet<string>(
+            a.Select(s => s.Trim()).Where(s => s.Length > 0),
+            StringComparer.OrdinalIgnoreCase);
+        var setB = new HashSet<string>(
+            b.Select(s => s.Trim()).Where(s => s.Length > 0),
+            StringComparer.OrdinalIgnoreCase);
+        return setA.SetEquals(setB);
+    }
+
+    private void PruneExcludedSnappedWindows()
+    {
+        var toRemove = _snappedWindows
+            .Where(kv => IsAppExcluded(kv.Value.AppId))
+            .Select(kv => kv.Key)
+            .ToList();
+        foreach (var id in toRemove)
         {
-            case GridDirection.Left:
-            {
-                var gap = Math.Max(0, origin.MinX - candidate.MaxX);
-                var overlap = Math.Max(0, Math.Min(origin.MaxY, candidate.MaxY) - Math.Max(origin.MinY, candidate.MinY));
-                var perp = Math.Abs(origin.MidY - candidate.MidY);
-                return gap * 4.0 + (overlap > 0 ? perp * 0.25 : perp * 2.0 + 500);
-            }
-            case GridDirection.Right:
-            {
-                var gap = Math.Max(0, candidate.MinX - origin.MaxX);
-                var overlap = Math.Max(0, Math.Min(origin.MaxY, candidate.MaxY) - Math.Max(origin.MinY, candidate.MinY));
-                var perp = Math.Abs(origin.MidY - candidate.MidY);
-                return gap * 4.0 + (overlap > 0 ? perp * 0.25 : perp * 2.0 + 500);
-            }
-            case GridDirection.Up:
-            {
-                var gap = Math.Max(0, origin.MinY - candidate.MaxY);
-                var overlap = Math.Max(0, Math.Min(origin.MaxX, candidate.MaxX) - Math.Max(origin.MinX, candidate.MinX));
-                var perp = Math.Abs(origin.MidX - candidate.MidX);
-                return gap * 4.0 + (overlap > 0 ? perp * 0.25 : perp * 2.0 + 500);
-            }
-            default:
-            {
-                var gap = Math.Max(0, candidate.MinY - origin.MaxY);
-                var overlap = Math.Max(0, Math.Min(origin.MaxX, candidate.MaxX) - Math.Max(origin.MinX, candidate.MinX));
-                var perp = Math.Abs(origin.MidX - candidate.MidX);
-                return gap * 4.0 + (overlap > 0 ? perp * 0.25 : perp * 2.0 + 500);
-            }
+            _snappedWindows.Remove(id);
         }
     }
+
+    private static double DirectionalSwapScore(GridRect origin, GridRect candidate, GridDirection direction) =>
+        FrameCalculator.DirectionalScore(origin, candidate, direction);
 
     private bool TransformFrontWindowTarget(
         bool showFeedback,

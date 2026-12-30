@@ -20,16 +20,23 @@ internal sealed class DragMonitor : IDisposable
     private readonly WindowManager _windowManager;
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _pollTimer;
+    private readonly DispatcherTimer _automaticTilingTimer;
 
     // Keep delegates rooted so GC never collects them while hooked
     private readonly Win32Interop.WinEventDelegate _moveSizeCallback;
     private readonly Win32Interop.WinEventDelegate _destroyCallback;
     private readonly Win32Interop.WinEventDelegate _showCallback;
+    private readonly Win32Interop.WinEventDelegate _lifecycleCallback;
 
     private IntPtr _moveSizeHook;
     private IntPtr _locationHook;
     private IntPtr _destroyHook;
     private IntPtr _showHook;
+    private IntPtr _createHook;
+    private IntPtr _hideHook;
+    private IntPtr _minimizeHook;
+    private IntPtr _foregroundHook;
+    private bool _automaticHooksInstalled;
 
     private IntPtr _activeHwnd;
     private ManagedWindowInfo? _activeWindow;
@@ -51,9 +58,16 @@ internal sealed class DragMonitor : IDisposable
         };
         _pollTimer.Tick += OnPollTick;
 
+        _automaticTilingTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(300),
+        };
+        _automaticTilingTimer.Tick += OnAutomaticTilingTick;
+
         _moveSizeCallback = OnWinEvent;
         _destroyCallback = OnDestroyEvent;
         _showCallback = OnWindowShownEvent;
+        _lifecycleCallback = OnAutomaticLifecycleEvent;
     }
 
     public void Start()
@@ -98,6 +112,121 @@ internal sealed class DragMonitor : IDisposable
             flags);
 
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        SyncAutomaticTilingHooks();
+    }
+
+    public void SyncAutomaticTilingHooks()
+    {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            if (!_dispatcher.HasShutdownStarted)
+            {
+                _dispatcher.BeginInvoke(SyncAutomaticTilingHooks);
+            }
+            return;
+        }
+
+        var shouldObserve = _controller.AutomaticTiling && !_controller.IsPaused;
+        if (!shouldObserve)
+        {
+            _automaticTilingTimer.Stop();
+            UnhookAutomaticTilingEvents();
+            return;
+        }
+
+        if (_automaticHooksInstalled) return;
+        _automaticHooksInstalled = true;
+
+        var flags = Win32Interop.WINEVENT_OUTOFCONTEXT | Win32Interop.WINEVENT_SKIPOWNPROCESS;
+        _createHook = Win32Interop.SetWinEventHook(
+            Win32Interop.EVENT_OBJECT_CREATE,
+            Win32Interop.EVENT_OBJECT_CREATE,
+            IntPtr.Zero,
+            _lifecycleCallback,
+            0,
+            0,
+            flags);
+
+        _hideHook = Win32Interop.SetWinEventHook(
+            Win32Interop.EVENT_OBJECT_HIDE,
+            Win32Interop.EVENT_OBJECT_HIDE,
+            IntPtr.Zero,
+            _lifecycleCallback,
+            0,
+            0,
+            flags);
+
+        _minimizeHook = Win32Interop.SetWinEventHook(
+            Win32Interop.EVENT_SYSTEM_MINIMIZESTART,
+            Win32Interop.EVENT_SYSTEM_MINIMIZEEND,
+            IntPtr.Zero,
+            _lifecycleCallback,
+            0,
+            0,
+            flags);
+
+        _foregroundHook = Win32Interop.SetWinEventHook(
+            Win32Interop.EVENT_SYSTEM_FOREGROUND,
+            Win32Interop.EVENT_SYSTEM_FOREGROUND,
+            IntPtr.Zero,
+            _lifecycleCallback,
+            0,
+            0,
+            flags);
+    }
+
+    private void UnhookAutomaticTilingEvents()
+    {
+        _automaticHooksInstalled = false;
+        if (_createHook != IntPtr.Zero)
+        {
+            Win32Interop.UnhookWinEvent(_createHook);
+            _createHook = IntPtr.Zero;
+        }
+        if (_hideHook != IntPtr.Zero)
+        {
+            Win32Interop.UnhookWinEvent(_hideHook);
+            _hideHook = IntPtr.Zero;
+        }
+        if (_minimizeHook != IntPtr.Zero)
+        {
+            Win32Interop.UnhookWinEvent(_minimizeHook);
+            _minimizeHook = IntPtr.Zero;
+        }
+        if (_foregroundHook != IntPtr.Zero)
+        {
+            Win32Interop.UnhookWinEvent(_foregroundHook);
+            _foregroundHook = IntPtr.Zero;
+        }
+    }
+
+    private void ScheduleAutomaticTiling()
+    {
+        if (_disposed || !_controller.AutomaticTiling || _controller.IsPaused || _controller.IsGridEditorOpen)
+        {
+            return;
+        }
+        _automaticTilingTimer.Stop();
+        _automaticTilingTimer.Start();
+    }
+
+    private void OnAutomaticTilingTick(object? sender, EventArgs e)
+    {
+        _automaticTilingTimer.Stop();
+        if (_disposed || !_controller.AutomaticTiling || _controller.IsPaused || _controller.IsGridEditorOpen)
+        {
+            return;
+        }
+        if (Win32Interop.IsAnyMouseButtonDown() ||
+            _controller.IsQuickSnapOverlayOpen ||
+            _controller.IsMoveDragActive ||
+            _controller.IsResizeDragActive)
+        {
+            ScheduleAutomaticTiling();
+            return;
+        }
+        _controller.UpdateAutomaticTilingMembership();
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
@@ -107,9 +236,56 @@ internal sealed class DragMonitor : IDisposable
         {
             if (!_disposed)
             {
+                _automaticTilingTimer.Stop();
                 _controller.RealignAllDisplays();
             }
         });
+    }
+
+    private void OnAutomaticLifecycleEvent(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime)
+    {
+        if (_disposed || hwnd == IntPtr.Zero || idObject != Win32Interop.OBJID_WINDOW || idChild != Win32Interop.CHILDID_SELF)
+        {
+            return;
+        }
+        if (!_controller.AutomaticTiling || _controller.IsPaused) return;
+
+        var windowId = WindowManager.FormatWindowId(hwnd);
+        switch (eventType)
+        {
+            case Win32Interop.EVENT_OBJECT_CREATE:
+            case Win32Interop.EVENT_SYSTEM_MINIMIZEEND:
+                if (!_windowManager.IsTopLevelStandardCandidateForEvent(hwnd)) return;
+                _dispatcher.BeginInvoke(ScheduleAutomaticTiling);
+                break;
+
+            case Win32Interop.EVENT_OBJECT_HIDE:
+                if (!_controller.IsInAutomaticMembership(windowId)) return;
+                _dispatcher.BeginInvoke(ScheduleAutomaticTiling);
+                break;
+
+            case Win32Interop.EVENT_SYSTEM_MINIMIZESTART:
+                if (!_controller.IsInAutomaticMembership(windowId) &&
+                    !_windowManager.IsTopLevelStandardCandidateForEvent(hwnd))
+                {
+                    return;
+                }
+                _dispatcher.BeginInvoke(ScheduleAutomaticTiling);
+                break;
+
+            case Win32Interop.EVENT_SYSTEM_FOREGROUND:
+                if (!_windowManager.IsTopLevelStandardCandidateForEvent(hwnd)) return;
+                if (_controller.IsInAutomaticMembership(windowId)) return;
+                _dispatcher.BeginInvoke(ScheduleAutomaticTiling);
+                break;
+        }
     }
 
     private void OnWindowShownEvent(
@@ -121,8 +297,19 @@ internal sealed class DragMonitor : IDisposable
         uint dwEventThread,
         uint dwmsEventTime)
     {
-        if (_disposed || hwnd == IntPtr.Zero || idObject != Win32Interop.OBJID_WINDOW || idChild != 0) return;
-        if (_controller.WindowRules.Count == 0 || _controller.IsPaused) return;
+        if (_disposed || hwnd == IntPtr.Zero || idObject != Win32Interop.OBJID_WINDOW || idChild != Win32Interop.CHILDID_SELF) return;
+        if (_controller.IsPaused) return;
+
+        var hasRules = _controller.WindowRules.Count > 0;
+        var autoTile = _controller.AutomaticTiling;
+        if (!hasRules && !autoTile) return;
+
+        if (autoTile && _windowManager.IsTopLevelStandardCandidateForEvent(hwnd))
+        {
+            _dispatcher.BeginInvoke(ScheduleAutomaticTiling);
+        }
+
+        if (!hasRules) return;
 
         _dispatcher.BeginInvoke(async () =>
         {
@@ -175,14 +362,22 @@ internal sealed class DragMonitor : IDisposable
         uint dwEventThread,
         uint dwmsEventTime)
     {
-        if (_disposed || hwnd == IntPtr.Zero || idObject != Win32Interop.OBJID_WINDOW) return;
+        if (_disposed || hwnd == IntPtr.Zero || idObject != Win32Interop.OBJID_WINDOW || idChild != Win32Interop.CHILDID_SELF) return;
+        var windowId = WindowManager.FormatWindowId(hwnd);
+        var wasInAutoMembership = _controller.AutomaticTiling &&
+                                  !_controller.IsPaused &&
+                                  _controller.IsInAutomaticMembership(windowId);
         _dispatcher.BeginInvoke(() =>
         {
             if (hwnd == _activeHwnd)
             {
                 ResetGrab();
             }
-            _controller.OnWindowClosed(WindowManager.FormatWindowId(hwnd));
+            _controller.OnWindowClosed(windowId);
+            if (wasInAutoMembership)
+            {
+                ScheduleAutomaticTiling();
+            }
         });
     }
 
@@ -297,6 +492,12 @@ internal sealed class DragMonitor : IDisposable
         {
             GridPoint? dropPt = Win32Interop.GetCursorPos(out var pt) ? new GridPoint(pt.X, pt.Y) : null;
             _controller.EndMoveDrag(mods, dropPt);
+            if (_controller.AutomaticTiling && !_controller.IsPaused)
+            {
+                // Preserve arrangement after manual drags (including cross-display moves)
+                // until the next window opens, closes, minimizes, or returns.
+                _controller.ResetAutomaticTilingMembership();
+            }
         }
         else if (mode == GrabMode.Resize)
         {
@@ -325,6 +526,8 @@ internal sealed class DragMonitor : IDisposable
         if (_disposed) return;
         _disposed = true;
         _pollTimer.Stop();
+        _automaticTilingTimer.Stop();
+        UnhookAutomaticTilingEvents();
         if (_moveSizeHook != IntPtr.Zero)
         {
             Win32Interop.UnhookWinEvent(_moveSizeHook);

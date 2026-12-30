@@ -1053,6 +1053,7 @@ public static class PresetSerializer
         writer.WriteBoolean("showVisualFeedback", s.ShowVisualFeedback);
         writer.WriteNumber("overlayOpacity", AppSettings.SanitizeOverlayOpacity(s.OverlayOpacity));
         writer.WriteBoolean("autoRealignOnDisplayChange", s.AutoRealignOnDisplayChange);
+        writer.WriteBoolean("automaticTiling", s.AutomaticTiling);
         writer.WriteBoolean("checkForUpdatesAutomatically", s.CheckForUpdatesAutomatically);
         writer.WriteBoolean("followWindowToDesktop", s.FollowWindowToDesktop);
         writer.WriteBoolean("realignWindowOnDesktopMove", s.RealignWindowOnDesktopMove);
@@ -1394,6 +1395,7 @@ public static class PresetSerializer
                 ? AppSettings.SanitizeOverlayOpacity(oo.GetDouble())
                 : 1.0,
             AutoRealignOnDisplayChange = BoolProp("autoRealignOnDisplayChange", true),
+            AutomaticTiling = BoolProp("automaticTiling", false),
             CheckForUpdatesAutomatically = BoolProp("checkForUpdatesAutomatically", false),
             FollowWindowToDesktop = BoolProp("followWindowToDesktop", true),
             RealignWindowOnDesktopMove = BoolProp("realignWindowOnDesktopMove", true),
